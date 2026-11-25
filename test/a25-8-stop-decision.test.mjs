@@ -19,13 +19,14 @@ const S = 1000000000n;
 const PLAN = Object.freeze({ operator_stop_window_s: 300 });
 const BOOT = 'b0000000-0000-4000-8000-000000000001';
 const base = () => ({
-  boot_id_prev: BOOT, boot_id_now: BOOT, during_replay: false, stops_so_far: 0,
+  boot_id_prev: BOOT, boot_id_now: BOOT, during_replay: false, cap_counters: { discarded_segments_after: 1, reboots_part_after: 0 },
   death: { role: 'supervisor', pid: 4242, session_idx: 3, signal: 'SIGTERM', exit_code: null, t_death_mono_ns: 1000n * S + 10n * S,
     boot_id: BOOT, supexit_or_exception_line: false, oom_kill_delta_window: 0, sigterm_ack: false },
   stop: { ref: 'op-1', target_role: 'supervisor', target_pid: 4242, session_idx: 3, reason: 'hoq-instruction', t_line_mono_ns: 1000n * S,
     boot_id: BOOT, consumed: false, mac_ok: true },
 });
 const mk = (f) => { const r = base(); f(r); return r; };
+// T-CAUSE (r8 §10) is the union of these rows and the T-K J2 cases; the injected-hook cases live in a25-8-tk.test.mjs.
 
 // [name, record, expected verdict, expected reason]
 export const CASES = [
@@ -63,7 +64,11 @@ export const CASES = [
   ['bad MAC on line', mk((r) => { r.stop.mac_ok = false; }), 'HOLD', 'operator-stop-mac-invalid'],
   ['reason not in enum (M-A8-133)', mk((r) => { r.stop.reason = 'slow-progress'; }), 'HOLD', 'operator-stop-reason-not-in-enum'],
   ['re-death during replay', mk((r) => { r.during_replay = true; }), 'HOLD', 're-death-during-replay'],
-  ['stop cap reached (M-A8-119)', mk((r) => { r.stops_so_far = 4; }), 'HOLD', 'stop-cap-exceeded'],
+  ['discards 4 -> 5 (T-CAP, M-A8-119)', mk((r) => { r.cap_counters.discarded_segments_after = 5; }), 'HOLD', 'discard-cap-exceeded'],
+  ['discards exactly 4 still resumes', mk((r) => { r.cap_counters.discarded_segments_after = 4; }), 'RESUME', 'operator-stop'],
+  ['6th reboot of a part', mk((r) => { r.boot_id_now = 'b2'; r.stop = null; r.cap_counters.reboots_part_after = 6; }), 'HOLD', 'reboot-cap-exceeded'],
+  ['5th reboot still resumes', mk((r) => { r.boot_id_now = 'b2'; r.stop = null; r.cap_counters.reboots_part_after = 5; }), 'RESUME', 'boot-id-change'],
+  ['missing cap counters', mk((r) => { r.cap_counters = null; }), 'HOLD', 'cap-counter-invalid'],
   ['line written after death', mk((r) => { r.death.t_death_mono_ns = r.stop.t_line_mono_ns - 1n; }), 'HOLD', 'operator-stop-after-death'],
   ['boot mismatch line vs death (G-N2)', mk((r) => { r.stop.boot_id = 'other'; }), 'HOLD', 'operator-stop-boot-mismatch'],
   ['number clock, not bigint', mk((r) => { r.stop.t_line_mono_ns = 1000; }), 'HOLD', 'operator-stop-clock-invalid'],
@@ -86,7 +91,8 @@ test('CB6: the module is pure (no import, no clock, no I/O, no entropy names in 
 
 // [id, find (must occur exactly once), replace]
 export const MUTANTS = [
-  ['M-A8-119', "if (rec.stops_so_far >= STOP_CAP) return hold('stop-cap-exceeded');", ''],
+  ['M-A8-119', "if (c.discarded_segments_after > DISCARD_CAP) return hold('discard-cap-exceeded');", ''],
+  ['M-A8-reboot-cap', "if (c.reboots_part_after > REBOOT_CAP) return hold('reboot-cap-exceeded');", ''],
   ['M-A8-133', "if (!STOP_REASONS.includes(s.reason)) return hold('operator-stop-reason-not-in-enum');", ''],
   ['M-A8-143', "if (!s || typeof s !== 'object') return hold('same-boot-death-without-operator-stop');", "if (!s || typeof s !== 'object') return Object.freeze({ verdict: 'RESUME', reason: 'x' });"],
   ['M-A8-144', "if (!isInt(d.oom_kill_delta_window) || d.oom_kill_delta_window !== 0) return hold('oom-kill-increase');", ''],

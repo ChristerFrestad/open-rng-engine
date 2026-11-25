@@ -14,7 +14,8 @@ export const ROLES = Object.freeze(['supervisor', 'helper']);
 // e2 N1's closed reason enum (M-A8-133 accepts another reason).
 export const STOP_REASONS = Object.freeze(['host-maintenance', 'disk-space', 'hoq-instruction', 'cto-instruction']);
 export const SIGTERM_HANDLED_EXIT = 143; // H-N1: a handled SIGTERM counts only as exit 143 with an ack line.
-export const STOP_CAP = 4; // r8 C=4: more than C stops in a run is HOLD (M-A8-119).
+export const DISCARD_CAP = 4; // r8 §8 S-2: C=4 discarded segments per stream; a stop that takes a stream over C is a cap HOLD (M-A8-119).
+export const REBOOT_CAP = 5; // r8 §8: 5 reboots per part.
 
 const isInt = (x) => Number.isSafeInteger(x);
 const hold = (reason) => Object.freeze({ verdict: 'HOLD', reason });
@@ -22,7 +23,8 @@ const hold = (reason) => Object.freeze({ verdict: 'HOLD', reason });
 // rec fields (all recorded, none outcome-derived):
 //   boot_id_prev, boot_id_now: strings from /proc/sys/kernel/random/boot_id at the last hb and at resume
 //   during_replay: boolean, the death happened while replaying the journal
-//   stops_so_far: integer, admissible stops already taken in this run (cap_counters)
+//   cap_counters: { discarded_segments_after: int, the stream's discarded segments INCLUDING this stop (S-2: 1 per
+//                   in-flight segment, counted by the caller from the plan); reboots_part_after: int, including this one }
 //   death: { role, pid, session_idx, signal: null|'SIGTERM'|'SIGKILL'|..., exit_code: null|int, t_death_mono_ns: bigint,
 //            boot_id, supexit_or_exception_line: boolean, oom_kill_delta_window: int, sigterm_ack: boolean }
 //   stop: null | { ref, target_role, target_pid, session_idx, reason, t_line_mono_ns: bigint, boot_id, consumed: boolean, mac_ok: boolean }
@@ -31,9 +33,10 @@ export function stopDecision(rec, plan) {
   if (!rec || typeof rec !== 'object' || !plan || typeof plan !== 'object') return hold('malformed-input');
   const W = plan.operator_stop_window_s;
   if (!isInt(W) || W <= 0) return hold('plan-window-invalid');
-  if (!isInt(rec.stops_so_far) || rec.stops_so_far < 0) return hold('cap-counter-invalid');
-  // M-A8-119 anchor: one stop over the cap does not RESUME.
-  if (rec.stops_so_far >= STOP_CAP) return hold('stop-cap-exceeded');
+  const c = rec.cap_counters;
+  if (!c || !isInt(c.discarded_segments_after) || c.discarded_segments_after < 1 || !isInt(c.reboots_part_after) || c.reboots_part_after < 0) return hold('cap-counter-invalid');
+  // M-A8-119 anchor: one stop that takes a stream over C does not RESUME.
+  if (c.discarded_segments_after > DISCARD_CAP) return hold('discard-cap-exceeded');
   if (rec.during_replay === true) return hold('re-death-during-replay');
   const d = rec.death;
   if (!d || typeof d !== 'object') return hold('no-death-record');
@@ -42,7 +45,10 @@ export function stopDecision(rec, plan) {
   if (d.supexit_or_exception_line !== false) return hold('sup-exit-or-exception-line'); // M-A8-156 / 152c anchor
   if (typeof rec.boot_id_prev !== 'string' || typeof rec.boot_id_now !== 'string' || !rec.boot_id_prev || !rec.boot_id_now) return hold('boot-id-missing');
   // (1) A boot_id change.
-  if (rec.boot_id_prev !== rec.boot_id_now) return Object.freeze({ verdict: 'RESUME', reason: 'boot-id-change' });
+  if (rec.boot_id_prev !== rec.boot_id_now) {
+    if (c.reboots_part_after > REBOOT_CAP) return hold('reboot-cap-exceeded');
+    return Object.freeze({ verdict: 'RESUME', reason: 'boot-id-change' });
+  }
   // (2) Same boot: only a bound operator-stop line can cover it. M-A8-143 anchor.
   const s = rec.stop;
   if (!s || typeof s !== 'object') return hold('same-boot-death-without-operator-stop');
