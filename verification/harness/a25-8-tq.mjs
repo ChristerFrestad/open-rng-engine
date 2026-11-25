@@ -1,4 +1,4 @@
-// A25-8 T-Q consistency trigger (e5 J4; Quant r5 §6, fa805e3d; CPO-R123a (iii) and R123b (1), DECISIONS a42d4440).
+// A25-8 T-Q consistency trigger (e5 J4 as corrected by e5.2; Quant r5 §6 + §6.7, 17b73331; CPO-R123a (iii) and R123b (1), DECISIONS a42d4440).
 // Pure: no imports, no I/O. The trigger only opens a FINDING + HOLD. It NEVER voids and NEVER changes a cutoff.
 // Rules, verbatim from the frozen text:
 //   primary (pooled over all entries, once per counted run): K = k_ref + k_run, pi = H_run/(H_ref + H_run),
@@ -7,6 +7,8 @@
 //   secondary: per entry, same pooled reference, Holm at family 0.05 over the run's E entries; FINDING only on rejection.
 // Holm is the standard step-down form: reject H_(i) while p_(i) <= 0.05/(E-i+1), for i = 1..E.
 export const ALPHA = 0.05;
+// HoQ-R-TQ-BOUNDARY: strict. FINDING iff p < 0.05; p == 0.05 does NOT fire. An exact rational p is {num, den} BigInt.
+export function belowAlpha(p) { return typeof p === 'object' ? p.num * 20n < p.den : p < ALPHA; } // M-A8-158 anchor
 export const PLACEHOLDERS = Object.freeze(['TQ-REF (pending T-K)', 'HoQ-LAMBDA-MAX (pending T-K)']);
 
 const lnFact = (() => { const t = [0]; return (n) => { for (let i = t.length; i <= n; i++) t[i] = t[i - 1] + Math.log(i); return t[n]; }; })();
@@ -26,6 +28,19 @@ export function poissonUpper(mu, k) {
   for (let i = 1; i < k; i++) { term *= mu / i; cdf += term; }
   return Math.max(0, 1 - cdf);
 }
+// Exact rational upper tail of Binom(K, a/(a+b)) at k, for non-negative integer exposures a = H_run, b = H_ref
+// (one common integer unit). p = sum_{i=k..K} C(K,i) a^i b^(K-i) / (a+b)^K.
+export function binomUpperExact(K, k, a, b) {
+  K = BigInt(K); k = BigInt(k); a = BigInt(a); b = BigInt(b);
+  const den = (a + b) ** K;
+  if (k <= 0n) return { num: den, den }; if (k > K) return { num: 0n, den };
+  let c = 1n; let num = 0n; // c = C(K, i), built up from i = 0
+  for (let i = 0n; i <= K; i++) { if (i > 0n) c = (c * (K - i + 1n)) / i; if (i >= k) num += c * a ** i * b ** (K - i); }
+  return { num, den };
+}
+export const ratToFloat = (r) => (r.den === 0n ? NaN : Number((r.num * 10n ** 18n) / r.den) / 1e18);
+const isInt = (x) => Number.isSafeInteger(x);
+
 export function holm(ps, alpha = ALPHA) {
   const idx = ps.map((p, i) => [p, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const rej = new Array(ps.length).fill(false); const m = ps.length;
@@ -46,11 +61,15 @@ export function tqTrigger(input) {
   for (const r of rows) { if (!Number.isInteger(num(r.k, 'k'))) throw new Error('bad k'); k_run += r.k; H_run += num(r.H, 'H'); }
   if (H_run <= 0) throw new Error('H_run must be > 0');
   const cond = (k, H) => binomUpper(k_ref + k, H / (H_ref + H), k); // M-A8-139 anchor: exact conditional binomial
-  const pPrimary = cond(k_run, H_run);
+  // When every exposure is a safe integer in one common unit, the decision uses exact rationals (Quant §6.7);
+  // otherwise floats (real-valued H, where a tie at 0.05 has measure zero).
+  const exact = isInt(H_ref) && rows.every((r) => isInt(r.H));
+  const pPrimaryR = exact ? binomUpperExact(k_ref + k_run, k_run, H_run, H_ref) : null;
+  const pPrimary = exact ? ratToFloat(pPrimaryR) : cond(k_run, H_run);
   const pCeil = poissonUpper(lam * H_run, k_run); // M-A8-149 anchor: H_run, never H_ref
   const ps = rows.map((r) => (r.H > 0 ? cond(r.k, r.H) : 1));
   const rej = holm(ps); // M-A8-148 anchor
-  const primary = { p: pPrimary, finding: pPrimary < ALPHA }, ceiling = { p: pCeil, finding: pCeil < ALPHA };
+  const primary = { p: pPrimary, exact, finding: belowAlpha(exact ? pPrimaryR : pPrimary) }, ceiling = { p: pCeil, finding: belowAlpha(pCeil) };
   const all = primary.finding || ceiling.finding;
   return Object.freeze({ primary, ceiling, entries: rows.map((r, i) => ({ entry: r.entry, p: ps[i], holm_reject: rej[i] })),
     hold: { all, entries: all ? rows.map((r) => r.entry) : rows.filter((_, i) => rej[i]).map((r) => r.entry) },

@@ -13,7 +13,20 @@ test.after(() => { rmSync(dir, { recursive: true, force: true }); assert.equal(e
 
 const minK = (M, ratio) => { for (let k = 1; k < 200; k++) if (M.tqTrigger({ k_ref: 0, H_ref: ratio, lambda_max: 0, runs: [{ entry: 'e', k, H: 1 }] }).primary.finding) return k; return null; };
 
-const probes = (M) => [
+// T-Q-BOUNDARY in exact rationals: H_ref = 19, H_run = 1 (integers, one unit), so pi = 1/20 exactly.
+const boundary = (M) => [
+  () => { const r = M.binomUpperExact(1, 1, 1, 19); assert.equal(r.num * 20n, r.den); },
+  () => { const o = M.tqTrigger({ k_ref: 0, H_ref: 19, lambda_max: 1e3, runs: [{ entry: 'e', k: 1, H: 1 }] }); assert.equal(o.primary.exact, true); assert.equal(o.primary.finding, false); },
+  () => { const o = M.tqTrigger({ k_ref: 0, H_ref: 19, lambda_max: 1e3, runs: [{ entry: 'e', k: 2, H: 1 }] }); assert.equal(o.primary.finding, true); },
+  // Same boundary split across entries (pooled H_run = 1 + 1, H_ref = 38).
+  () => { const o = M.tqTrigger({ k_ref: 0, H_ref: 38, lambda_max: 1e3, runs: [{ entry: 'a', k: 1, H: 1 }, { entry: 'b', k: 0, H: 1 }] }); assert.equal(o.primary.finding, false); },
+  // Exact path agrees with the float path away from the boundary (k_ref 1, H 1:1, k_run 4 -> 6/32).
+  () => { const o = M.tqTrigger({ k_ref: 1, H_ref: 1, lambda_max: 0, runs: [{ entry: 'a', k: 4, H: 1 }] }); assert.equal(o.primary.exact, true); assert.ok(Math.abs(o.primary.p - 6 / 32) < 1e-15); },
+  () => { for (const [b, a, k] of [[1, 10, 32], [1, 2, 8], [1, 1, 5], [2, 1, 3], [19, 1, 2]]) { // H_ref/H_run = 0.1, 0.5, 1, 2, 19
+    const fire = (kk) => M.tqTrigger({ k_ref: 0, H_ref: b, lambda_max: 1e3, runs: [{ entry: 'e', k: kk, H: a }] }).primary.finding;
+    assert.equal(fire(k), true, `ratio ${b}/${a} k=${k}`); assert.equal(fire(k - 1), false, `ratio ${b}/${a} k=${k - 1}`); } },
+];
+const probes = (M) => [...boundary(M),
   // Quant §6.5 at k_ref = 0: 32, 8, 5, 3 for H_ref/H_run = 0.1, 0.5, 1, 2.
   () => { for (const [r, k] of [[0.1, 32], [0.5, 8], [1, 5], [2, 3]]) assert.equal(minK(M, r), k, `ratio ${r}`); },
   // Conditional binomial, not a plug-in: k_ref=1, H_ref=1, k_run=4, H_run=1 -> p = P(Binom(5, .5) >= 4) = 6/32.
@@ -41,7 +54,7 @@ const probes = (M) => [
   () => { for (const p of TQ.PLACEHOLDERS) { assert.throws(() => M.tqTrigger({ k_ref: p, H_ref: 1, lambda_max: 1, runs: [{ entry: 'a', k: 0, H: 1 }] })); assert.throws(() => M.tqTrigger({ k_ref: 0, H_ref: 1, lambda_max: p, runs: [{ entry: 'a', k: 0, H: 1 }] })); } },
 ];
 test('T-Q table cases pass', () => { for (const t of probes(TQ)) t(); });
-test.todo('T-Q Quant §6.5 row H_ref/H_run = 19 (min k_run 1): under the verbatim rule p < 0.05 the boundary p = 0.05 does not fire, so min is 2; pending a Quant/HoQ ruling on < vs <=');
+test('T-Q-BOUNDARY (HoQ-R-TQ-BOUNDARY, Quant §6.7 17b73331): ratio 19, k_ref 0, exact rationals', () => { for (const t of boundary(TQ)) t(); });
 test('T-Q exposure is summed from hb lines (fixture)', () => {
   const H = 3600000000000n; const b = 'b1';
   const hbs = [{ part: 1, t_mono_ns: 0n, boot_id: b, helper_live: true }, { part: 2, t_mono_ns: 0n, boot_id: b, helper_live: true },
@@ -54,6 +67,7 @@ const MUTANTS = [
   ['M-A8-139', "const cond = (k, H) => binomUpper(k_ref + k, H / (H_ref + H), k);", "const cond = (k, H) => poissonUpper((k_ref / Math.max(H_ref, 1e-9)) * H, k);"],
   ['M-A8-140', "    void: false, cutoff_change: false });", "    void: all, cutoff_change: all });"],
   ['M-A8-148', "  const rej = holm(ps); // M-A8-148 anchor", "  const rej = ps.map((p) => p < ALPHA); // M-A8-148 anchor"],
+  ['M-A8-158', "p.num * 20n < p.den : p < ALPHA; } // M-A8-158 anchor", "p.num * 20n <= p.den : p <= ALPHA; } // M-A8-158 anchor"],
   ['M-A8-149', "  const pCeil = poissonUpper(lam * H_run, k_run);", "  const pCeil = poissonUpper(lam * H_ref, k_run);"],
 ];
 for (const [id, find, repl] of MUTANTS) test(`${id} is killed`, async () => {

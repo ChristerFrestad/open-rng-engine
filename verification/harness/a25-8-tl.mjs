@@ -1,11 +1,32 @@
 // A25-8 T-L / T-STRIKE / T-NP checks on the prereg text, the report template and a rendered report
 // (r8 §1 T-STRIKE; e5 J3 T-L and T-NP; e5 J4 placeholders and L-TQ-POWER; e5.1 K2 prereg value).
 // Pure: no imports, no I/O. Returns a list of failures; an empty list is a pass.
-export const VERBATIM = Object.freeze({
-  'R123(1)': "A stream that is not counted or ends in HOLD is reported as NOT-PASSED for each of its entries. It is never dropped and never shown as a pass. It is not a rule-9 flag, because it carries no statistic, but it blocks any RC or G-PH1 claim that relies on that entry until a re-run under a new pre-registration, with no best-of (R118-CONCUR a).",
-  'R123b-clarification': "'re-run under a new prereg' means a separate, freshly pre-registered experiment with fresh streams and its own multiple-testing accounting. It is never pooled with or substituted for the voided result (no best-of), and the original NOT-PASSED or VOID stays in the record.",
-  'L-TQ-POWER': "The consistency trigger has low power when T-K/dry-run exposure is small relative to a counted run (Quant §6, fa805e3d); every HOLD is nevertheless NOT-PASSED, blocks RC for its entry and receives an S-3 cause finding (CPO DECISIONS a42d4440).",
+// The two R123 texts are quoted from DECISIONS.md at its pinned sha, byte for byte (HoQ-R-STRIKE-QUOTE (i), e5.2).
+// Each source line is prefix + text; the quote carries only the text. The R123b clarification therefore keeps the
+// double quotes of the DECISIONS line (e5 J3 rendered them as single quotes inside its own quotation; e5.2 S2).
+export const DECISIONS_SHA = 'a42d44405fa8439ae99cd0a85dc594e2dde3d611359a61ac12398f730030cfe8';
+export const QUOTES = Object.freeze({
+  'CPO-R123 (1)': { line: 289, prefix: '  - (1) ' },
+  'CPO-R123b clarification': { line: 302, prefix: '  - Clarification of R123(1): ' },
 });
+// Quote block (e5.2 S2): a header line, then exactly one text line.
+//   > QUOTE <id> | DECISIONS.md sha256 <64 hex> | line <n>
+//   > <text>
+const QUOTE_HDR = /^> QUOTE (.+?) \| DECISIONS\.md sha256 ([0-9a-f]{64}) \| line (\d+)$/;
+// Verbatim in the prereg and report (e5 J4); no 're-run', so outside the quote rules.
+export const L_TQ_POWER = "The consistency trigger has low power when T-K/dry-run exposure is small relative to a counted run (Quant §6, fa805e3d); every HOLD is nevertheless NOT-PASSED, blocks RC for its entry and receives an S-3 cause finding (CPO DECISIONS a42d4440).";
+
+// decisions = { text, sha } of DECISIONS.md as read and hashed by the caller. Returns { id -> expected text } or throws.
+export function expectedQuotes(decisions) {
+  if (!decisions || decisions.sha !== DECISIONS_SHA) throw new Error('T-L: DECISIONS.md is not at the pinned sha');
+  const lines = String(decisions.text).split('\n'); const out = {};
+  for (const [id, q] of Object.entries(QUOTES)) {
+    const l = lines[q.line - 1];
+    if (typeof l !== 'string' || !l.startsWith(q.prefix)) throw new Error(`T-L: DECISIONS line ${q.line} is not ${id}`);
+    out[id] = l.slice(q.prefix.length);
+  }
+  return out;
+}
 // e5 J3: the pinned conditional-rate list. M-A8-150 anchor.
 export const CONDITIONAL = Object.freeze([/conditional on counted/i, /among counted/i, /of counted streams/i, /P\(\s*flag\s*\|\s*counted\s*\)/i]);
 const RATE_LINE = /\b(rate|fraction|proportion|share|%)\b/i;
@@ -27,23 +48,31 @@ function splitQuoted(text) {
   return out;
 }
 
-// kind: 'prereg' | 'template'. atGo: true at the GO check (placeholders must be gone; reference shas must match).
+// kind: 'prereg' | 'template'. decisions: see expectedQuotes. atGo: placeholders must be gone; reference shas must match.
 // refs: at GO, [{ path, sha_pinned, sha_actual }] for the frozen T-Q reference EVENTS list.
-export function lintText(text, { kind, atGo = false, refs = [] } = {}) {
+export function lintText(text, { kind, decisions, atGo = false, refs = [] } = {}) {
   const f = [];
+  let want; try { want = expectedQuotes(decisions); } catch (e) { return [e.message]; }
   const lines = splitQuoted(String(text));
-  const live = lines.join('\n');
+  // HoQ-R-STRIKE-QUOTE: a text line is exempt from T-STRIKE only if it is the text line of a valid quote block.
+  const exempt = new Set(); const seen = Object.fromEntries(Object.keys(QUOTES).map((k) => [k, 0]));
+  for (let i = 0; i < lines.length; i++) {
+    const m = QUOTE_HDR.exec(lines[i]); if (!m) continue;
+    const [, id, sha, ln] = m; const q = QUOTES[id]; const body = lines[i + 1];
+    const ok = !!q && sha === DECISIONS_SHA && Number(ln) === q.line && typeof body === 'string' && body === `> ${want[id]}`; // M-A8-159 anchor
+    if (!ok) { f.push(`T-L quote block invalid at line ${i + 1}`); continue; }
+    seen[id]++; exempt.add(i + 1);
+  }
+  for (const [id, n] of Object.entries(seen)) if (n !== 1) f.push(`T-L ${id} quoted ${n} times (must be exactly 1)`); // M-A8-161 anchor
   for (const [i, l] of lines.entries()) {
     for (const re of CONDITIONAL) if (re.test(l)) f.push(`T-L conditional-rate line ${i + 1}`);
     if (/\/\s*counted/i.test(l) && RATE_LINE.test(l)) f.push(`T-L '/ counted' rate line ${i + 1}`);
     for (const re of Q_RULE) if (re.test(l)) f.push(`T-L q-threshold line ${i + 1}`);
-    // OPEN (raised with HoQ/Sec): R123(1) and the R123b clarification, which T-L requires verbatim, contain 're-run',
-    // which r8 §1 T-STRIKE allows only inside a quoted superseded block. Provisionally, only those exact quotes are
-    // exempt; any other 're-run' still fails. Pending a ruling.
-    const stripped = Object.values(VERBATIM).reduce((s, v) => s.split(v).join(''), l);
-    for (const re of STRIKE) if (re.test(stripped)) f.push(`T-STRIKE line ${i + 1}`);
+    if (exempt.has(i)) continue; // M-A8-160 anchor: only the exact quote line, nothing else on any other line
+    for (const re of STRIKE) if (re.test(l)) f.push(`T-STRIKE line ${i + 1}`);
   }
-  for (const [k, v] of Object.entries(VERBATIM)) if (!live.includes(v)) f.push(`T-L verbatim missing: ${k}`);
+  if (!lines.includes(L_TQ_POWER)) f.push('T-L verbatim missing: L-TQ-POWER');
+  const live = lines.join('\n');
   if (kind === 'prereg' && !/operator_stop_window_s\s*=\s*300\b/.test(live)) f.push('T-L prereg value missing: operator_stop_window_s = 300');
   if (atGo) {
     for (const p of PLACEHOLDERS) if (live.includes(p)) f.push(`T-L placeholder at GO: ${p}`);
