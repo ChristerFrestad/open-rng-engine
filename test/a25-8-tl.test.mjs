@@ -85,6 +85,14 @@ const probes = (M) => [
   () => { const r = GOOD(); r.streams[1].status = 'VOID'; assert.ok(M.checkReport(T.prereg, T.truth, r).some((x) => x.includes('replaced'))); },
 ];
 test('T-L, T-STRIKE and T-NP', () => { for (const t of probes(L)) t(); });
+// e5.3 T2 positive control (HoQ precision): a correct prereg carries fa805e3d on exactly two lines, the bound
+// L-TQ-POWER quote line and the HoQ note directly after it, and passes T-L.
+test('e5.3 T2 positive control: fa805e3d on the quote line and the note line passes', () => {
+  const hits = PREREG.split('\n').filter((l) => /fa805e3d/i.test(l));
+  assert.deepEqual(hits, [`> ${W['L-TQ-POWER']}`, L.HOQ_NOTE]);
+  assert.deepEqual(L.lintText(PREREG, { kind: 'prereg', sources: DEC }), []);
+  assert.deepEqual(L.lintText(GO, { kind: 'prereg', sources: DEC, atGo: true, refs: REFS }), []);
+});
 
 const MUTANTS = [
   ['M-A8-150', "export const CONDITIONAL = Object.freeze([/conditional on counted/i, /among counted/i, /of counted streams/i, /P\\(\\s*flag\\s*\\|\\s*counted\\s*\\)/i]);", "export const CONDITIONAL = Object.freeze([/conditional on counted/i]);"],
