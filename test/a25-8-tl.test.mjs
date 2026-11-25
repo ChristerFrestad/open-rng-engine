@@ -17,6 +17,15 @@ const E5TEXT = readFileSync(new URL('./fixtures/a25-8/e5-94f36426.md', import.me
 const h = (t) => createHash('sha256').update(t).digest('hex');
 const DEC = { 'DECISIONS.md': { text: DTEXT, sha: h(DTEXT) }, 'A25-8-DESIGN-v2.2-r8-e5-erratum.md': { text: E5TEXT, sha: h(E5TEXT) } };
 const W = L.expectedQuotes(DEC);
+
+// Sec I-N1 / J-N1: the vendored quote sources are sha-checked at test time against the pins in the module AND the
+// fixture manifest test/fixtures/a25-8/SHA256SUMS; any mismatch fails (the exemption cannot be widened by editing them).
+test('I-N1/J-N1: vendored quote sources match their pinned sha', () => {
+  const man = readFileSync(new URL('./fixtures/a25-8/SHA256SUMS', import.meta.url), 'utf8').trim().split('\n').map((l) => l.split(/\s+/));
+  const pins = { 'DECISIONS-a42d4440.md': ['DECISIONS.md', DTEXT], 'e5-94f36426.md': ['A25-8-DESIGN-v2.2-r8-e5-erratum.md', E5TEXT] };
+  assert.deepEqual(man.map((m) => m[1]).sort(), Object.keys(pins).sort());
+  for (const [sha, name] of man) { const [src, text] = pins[name]; assert.equal(h(text), sha, name); assert.equal(sha, L.SOURCES[src], name); }
+});
 const QB = (id) => `> QUOTE ${id} | ${L.QUOTES[id].src} sha256 ${L.SOURCES[L.QUOTES[id].src]} | line ${L.QUOTES[id].line}\n> ${W[id]}`;
 const V = `${QB('CPO-R123 (1)')}\n\n${QB('CPO-R123b clarification')}\n\n${QB('L-TQ-POWER')}\n${L.HOQ_NOTE}`;
 const PREREG = `# A25-8 prereg (fixture)\noperator_stop_window_s = 300\nT-Q reference: TQ-REF (pending T-K)\nCeiling: HoQ-LAMBDA-MAX (pending T-K)\n\n${V}\n\nFlag guarantee is stated over all pre-registered streams.\n`;
