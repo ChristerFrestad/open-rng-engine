@@ -2,7 +2,7 @@
 // Sec static read of f2ca334: L2-1..L2-7 each have a test below.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { l2Check, TAIL, PAUSE_CAP_S } from '../verification/ops/a25-8-l2-watch.mjs';
+import { l2Check, parseArgs, TAIL, PAUSE_CAP_S } from '../verification/ops/a25-8-l2-watch.mjs';
 
 const L = (o) => `${JSON.stringify({ run_id: 'r', boot_id: 'b', ...o })}\t${'0'.repeat(64)}\n`;
 const NOW = 1_800_000_000_000;
@@ -66,4 +66,17 @@ test('L2-7: an mtime in the future alarms', () => {
 test('empty or unparsable tail alarms rather than staying silent', () => {
   assert.match(l2Check('', NOW, NOW), /no complete EVENTS line/);
   assert.match(l2Check('not json\n', NOW, NOW), /unparsable/);
+});
+test('L2-8: nested stops — an inner lift does not mask an outer unlifted stop', () => {
+  const t = L({ seq: 1, kind: 'hold-for-review' }) + L({ seq: 2, kind: 'hold' }) + L({ seq: 3, kind: 'hold-continue' });
+  assert.match(l2Check(t, NOW, NOW), /^L2 STOPPED seq 1 kind hold-for-review$/);
+  assert.equal(l2Check(t + L({ seq: 4, kind: 'hold-for-review-lift' }), NOW, NOW), null);
+});
+test('L2-9: --stale-s bounds and usage', () => {
+  const A = (...x) => parseArgs(['node', 'l2', ...x]);
+  assert.deepEqual(A('E'), { path: 'E', staleS: 600 });
+  assert.deepEqual(A('E', '--stale-s', '300'), { path: 'E', staleS: 300 });
+  for (const v of ['0', '-1', '601', '1e9', 'x']) assert.equal(A('E', '--stale-s', v), null);
+  assert.equal(A(), null);
+  assert.equal(A('--stale-s', '300'), null);
 });

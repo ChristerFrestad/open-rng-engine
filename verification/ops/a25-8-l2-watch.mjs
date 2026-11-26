@@ -34,11 +34,14 @@ export function l2Check(tail, nowMs, mtimeMs, { staleS = STALE_S_DEFAULT, trunca
     evs.push(o);
   }
   if (evs.length === 0) return 'L2 ALARM no complete EVENTS line in tail';
-  let stop = null; // L2-2: the last stop kind in the tail with no later matching lift
+  // L2-2/L2-8: every stop in the tail stays open until a later lift of its own kind removes it (latest first);
+  // a lift never removes a stop of another kind, so nested stops cannot mask an outer one.
+  const open = [];
   for (const e of evs) {
-    if (STOP_KINDS.has(e.kind)) stop = e;
-    else if (stop && LIFTS.get(stop.kind) === e.kind) stop = null;
+    if (STOP_KINDS.has(e.kind)) { open.push(e); continue; }
+    for (let q = open.length - 1; q >= 0; q -= 1) if (LIFTS.get(open[q].kind) === e.kind) { open.splice(q, 1); break; }
   }
+  const stop = open.length ? open[open.length - 1] : null;
   if (stop) return `L2 STOPPED seq ${safe(stop.seq)} kind ${safe(stop.kind)}${stop.cause ? ` cause ${safe(stop.cause)}` : ''}`;
   const last = evs[evs.length - 1];
   const ageS = Math.round((nowMs - mtimeMs) / 1000);
@@ -54,11 +57,19 @@ export function l2Check(tail, nowMs, mtimeMs, { staleS = STALE_S_DEFAULT, trunca
   return `L2 ALARM EVENTS wall-stale ${ageS} s (> ${staleS} s), last seq ${safe(last.seq)} kind ${safe(last.kind)}, last hb seq ${safe(lastHb)}`;
 }
 
-function main(argv) {
+// L2-9: argv check, exported for unit tests. Returns { path, staleS } or null (usage error, exit 2).
+export function parseArgs(argv) {
   const path = argv[2];
   const k = argv.indexOf('--stale-s');
   const staleS = k > 0 ? Number(argv[k + 1]) : STALE_S_DEFAULT;
-  if (!path || !(staleS > 0) || staleS > STALE_S_MAX) { process.stdout.write('L2 CANNOT usage: <EVENTS path> [--stale-s N], 0 < N <= 600\n'); return 2; }
+  if (!path || path.startsWith('--') || !(staleS > 0) || staleS > STALE_S_MAX) return null;
+  return { path, staleS };
+}
+
+function main(argv) {
+  const a = parseArgs(argv);
+  if (!a) { process.stdout.write('L2 CANNOT usage: <EVENTS path> [--stale-s N], 0 < N <= 600\n'); return 2; }
+  const { path, staleS } = a;
   let fd;
   try {
     fd = openSync(path, 'r');
