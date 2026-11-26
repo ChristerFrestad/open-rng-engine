@@ -14,8 +14,7 @@ const STOP_KINDS = new Set(['finding', 'hold', 'hold-for-review', 'refused', 'su
 // Pure: tail text (may start mid-line), wall now (ms), file mtime (ms). Returns null when healthy, else one line.
 export function l2Check(tail, nowMs, mtimeMs, { staleS = STALE_S_DEFAULT } = {}) {
   const lines = tail.split('\n');
-  if (!tail.endsWith('\n')) lines.pop(); // torn or in-flight tail line: ignore, the next wake sees it
-  lines.pop();
+  lines.pop(); // after a final '\n' this is '', otherwise a torn or in-flight line: ignore it, the next wake sees it
   if (tail.length >= TAIL) lines.shift(); // first line may be cut by the tail window
   const evs = [];
   for (const l of lines) {
