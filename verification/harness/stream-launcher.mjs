@@ -297,12 +297,40 @@ export function preloadRecord(grantToken) {
 // flag in its proof and the launcher voids a helper proof without it), and with no NODE_OPTIONS in the env the launcher builds. (Under the preload the G-39 hook
 // then adds exactly its own `--import <backstop>` to the child's NODE_OPTIONS; nothing else can be injected there.)
 export const PROOF_CLOCK_SLACK_MS = 20; // file mtime vs Date.now(): kernel timestamps can trail by a tick
+// A25-8 e5 E4-C2 (T-ARGV): a plan that carries v8_old_space_mb_helper (an A25-8 plan; bound in plan_digest, which hashes
+// the whole plan) gets exactly one --max-old-space-size=<MB> as the 2nd helper flag. A plan without the key keeps the
+// int-v8 shape byte for byte (A25-2 golden unchanged). The A25-8 supervisor's validatePlan requires both keys, so an
+// A25-8 plan cannot reach this without the flag. A present but invalid value is refused before spawn (M-A8-145).
+const HEAP_RE = /^--max-old-space-size=([1-9][0-9]*)$/;
+export function heapMb(plan, role) {
+  const k = role === 'helper' ? 'v8_old_space_mb_helper' : role === 'parent' ? 'v8_old_space_mb_parent' : null;
+  if (k === null) throw new TypeError(`heapMb: unknown role ${role}`);
+  if (!plan || !Object.prototype.hasOwnProperty.call(plan, k)) return null;
+  const mb = plan[k];
+  if (!Number.isSafeInteger(mb) || mb < 16 || mb > 65536) throw new Error(`T-ARGV: ${k} is not a pinned integer MB in [16, 65536]: refused (A25-8 E4-C2)`);
+  return mb;
+}
 export function helperSpawnArgs(plan, stream, j, calls) {
-  return ['--disable-sigusr1', '--import', BACKSTOP, HELPER, '--run', plan.run_id, '--stream', stream.id, '--rep', stream.rep, '--j', String(j), '--calls', String(calls)];
+  const mb = heapMb(plan, 'helper');
+  const heap = mb === null ? [] : [`--max-old-space-size=${mb}`];
+  return ['--disable-sigusr1', ...heap, '--import', BACKSTOP, HELPER, '--run', plan.run_id, '--stream', stream.id, '--rep', stream.rep, '--j', String(j), '--calls', String(calls)];
+}
+// A25-8 T-ARGV, parent side: an A25-8 plan runs only in a parent started with exactly one --max-old-space-size equal to
+// v8_old_space_mb_parent. A plan without the key is not checked here (A25-2 unchanged).
+export function assertParentHeap(plan, execArgv = process.execArgv) {
+  const mb = heapMb(plan, 'parent');
+  if (mb === null) return null;
+  const got = (Array.isArray(execArgv) ? execArgv : []).filter((a) => typeof a === 'string' && a.startsWith('--max-old-space-size'));
+  if (got.length !== 1 || got[0] !== `--max-old-space-size=${mb}`) throw new Error(`T-ARGV: parent execArgv heap flags ${JSON.stringify(got)} != [--max-old-space-size=${mb}]: refused (A25-8 E4-C2)`);
+  return mb;
 }
 export function assertHelperSpawn(args, env, want) {
+  // A25-8: at most one heap flag, only at index 1 (h = 1 shifts the fixed positions); its value is checked against the
+  // plan by want (helperSpawnArgs), which args must equal item by item.
+  const h = Array.isArray(args) && HEAP_RE.test(String(args[1])) ? 1 : 0;
   const ok = Array.isArray(args) && Array.isArray(want) && isAbsolute(BACKSTOP) && args.length === want.length && args.every((a, i) => a === want[i])
-    && args[0] === '--disable-sigusr1' && args[1] === '--import' && args[2] === BACKSTOP && args[3] === HELPER
+    && args.filter((a) => typeof a === 'string' && a.startsWith('--max-old-space-size')).length === h
+    && args[0] === '--disable-sigusr1' && args[1 + h] === '--import' && args[2 + h] === BACKSTOP && args[3 + h] === HELPER
     && env !== null && typeof env === 'object' && !Object.prototype.hasOwnProperty.call(env, 'NODE_OPTIONS');
   if (!ok) throw new Error('helper spawn is not exactly --disable-sigusr1 --import <bound backstop> <helper> <args> without NODE_OPTIONS: refused (A25-1, A25-6 iv)');
   return args;
@@ -351,6 +379,7 @@ export function liveGrant(g) {
 
 // Runs every stream of the plan from the dedicated pinned clone this module is loaded from.
 export async function runStreamPlan(plan, { runDir, pinned, observations = {}, maxAttempts = 3, onStream = null, grant: g = null } = {}) {
+  assertParentHeap(plan); // A25-8 T-ARGV parent side; no-op for a plan without v8_old_space_mb_parent
   // A25-4b: the evidence path runs counted plans only, so the part floor always applies to it.
   if (plan === null || typeof plan !== 'object' || plan.counted !== true) throw new Error('runStreamPlan runs counted plans only (plan.counted !== true, A25-4b)');
   assertEvidenceRunReady(ROOT);
