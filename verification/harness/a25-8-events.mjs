@@ -4,7 +4,7 @@
 // throws EventsError: the caller treats it as FINDING + HOLD with no retry (r8 §8).
 // Line: <json>\t<tag hex>\n ; json has no tab or newline (JSON.stringify escapes them).
 export const KINDS = Object.freeze(['hb', 'commit', 'finding', 'hold', 'hold-continue', 'hold-for-review', 'sup-exit',
-  'operator-stop', 'consumed', 'lapsed', 'clock-gap', 'resume', 'refused']);
+  'operator-stop', 'consumed', 'lapsed', 'clock-gap', 'resume', 'refused', 'hold-for-review-lift']);
 const DOM = Buffer.from('A25-8 events v1', 'latin1');
 const DOM_GEN = Buffer.from('A25-8 events v1 genesis', 'latin1');
 export class EventsError extends Error { constructor(why) { super(`EVENTS ${why}`); this.why = why; } }
