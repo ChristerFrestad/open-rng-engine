@@ -302,10 +302,22 @@ export const PROOF_CLOCK_SLACK_MS = 20; // file mtime vs Date.now(): kernel time
 // int-v8 shape byte for byte (A25-2 golden unchanged). The A25-8 supervisor's validatePlan requires both keys, so an
 // A25-8 plan cannot reach this without the flag. A present but invalid value is refused before spawn (M-A8-145).
 const HEAP_RE = /^--max-old-space-size=([1-9][0-9]*)$/;
+// Backend review (2): V8 accepts '_' for '-' and the last flag wins; --max-heap-size also caps the heap. Any item whose
+// normalized name is one of these is a heap flag, so a second spelling cannot slip past the count.
+const HEAP_NAMES = ['max-old-space-size', 'max-heap-size'];
+export function isHeapFlag(a) {
+  if (typeof a !== 'string' || !a.startsWith('--')) return false;
+  const name = a.slice(2).split('=')[0].replace(/_/g, '-');
+  return HEAP_NAMES.includes(name);
+}
+const HAS = (o, k) => o !== null && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 export function heapMb(plan, role) {
   const k = role === 'helper' ? 'v8_old_space_mb_helper' : role === 'parent' ? 'v8_old_space_mb_parent' : null;
   if (k === null) throw new TypeError(`heapMb: unknown role ${role}`);
-  if (!plan || !Object.prototype.hasOwnProperty.call(plan, k)) return null;
+  // Backend review (3): the two keys come as a pair or not at all, so the helper flag never exists without the parent check.
+  const nh = HAS(plan, 'v8_old_space_mb_helper'), np = HAS(plan, 'v8_old_space_mb_parent');
+  if (nh !== np) throw new Error('T-ARGV: v8_old_space_mb_helper and v8_old_space_mb_parent must both be present or both absent: refused (A25-8 E4-C2)');
+  if (!nh) return null;
   const mb = plan[k];
   if (!Number.isSafeInteger(mb) || mb < 16 || mb > 65536) throw new Error(`T-ARGV: ${k} is not a pinned integer MB in [16, 65536]: refused (A25-8 E4-C2)`);
   return mb;
@@ -317,11 +329,14 @@ export function helperSpawnArgs(plan, stream, j, calls) {
 }
 // A25-8 T-ARGV, parent side: an A25-8 plan runs only in a parent started with exactly one --max-old-space-size equal to
 // v8_old_space_mb_parent. A plan without the key is not checked here (A25-2 unchanged).
-export function assertParentHeap(plan, execArgv = process.execArgv) {
+// Backend review (2): NODE_OPTIONS may carry no heap flag in any spelling (it would apply after execArgv).
+export function assertParentHeap(plan, execArgv = process.execArgv, nodeOptions = process.env.NODE_OPTIONS) {
   const mb = heapMb(plan, 'parent');
   if (mb === null) return null;
-  const got = (Array.isArray(execArgv) ? execArgv : []).filter((a) => typeof a === 'string' && a.startsWith('--max-old-space-size'));
+  const got = (Array.isArray(execArgv) ? execArgv : []).filter(isHeapFlag);
   if (got.length !== 1 || got[0] !== `--max-old-space-size=${mb}`) throw new Error(`T-ARGV: parent execArgv heap flags ${JSON.stringify(got)} != [--max-old-space-size=${mb}]: refused (A25-8 E4-C2)`);
+  const opt = String(nodeOptions ?? '').split(/\s+/).filter(isHeapFlag);
+  if (opt.length) throw new Error(`T-ARGV: NODE_OPTIONS carries heap flags ${JSON.stringify(opt)}: refused (A25-8 E4-C2)`);
   return mb;
 }
 export function assertHelperSpawn(args, env, want) {
@@ -329,7 +344,7 @@ export function assertHelperSpawn(args, env, want) {
   // plan by want (helperSpawnArgs), which args must equal item by item.
   const h = Array.isArray(args) && HEAP_RE.test(String(args[1])) ? 1 : 0;
   const ok = Array.isArray(args) && Array.isArray(want) && isAbsolute(BACKSTOP) && args.length === want.length && args.every((a, i) => a === want[i])
-    && args.filter((a) => typeof a === 'string' && a.startsWith('--max-old-space-size')).length === h
+    && args.filter(isHeapFlag).length === h
     && args[0] === '--disable-sigusr1' && args[1 + h] === '--import' && args[2 + h] === BACKSTOP && args[3 + h] === HELPER
     && env !== null && typeof env === 'object' && !Object.prototype.hasOwnProperty.call(env, 'NODE_OPTIONS');
   if (!ok) throw new Error('helper spawn is not exactly --disable-sigusr1 --import <bound backstop> <helper> <args> without NODE_OPTIONS: refused (A25-1, A25-6 iv)');
