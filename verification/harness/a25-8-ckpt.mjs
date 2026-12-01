@@ -122,10 +122,13 @@ export function verifyJournal(mac, buf, run_id, plan_digest) {
   const text = Buffer.from(buf).toString('utf8');
   if (text !== '' && !text.endsWith('\n')) corrupt('journal-torn');
   for (const l of text.split('\n').slice(0, -1)) {
+    // L-5 (CoS 21:55): the tag is exactly 64 lowercase hex digits, as in EVENTS (no trailing junk, no uppercase).
     const i = l.lastIndexOf('\t');
-    const json = l.slice(0, i);
+    if (i < 0) corrupt(`journal-mac at ${out.length}`);
+    const json = l.slice(0, i); const want = l.slice(i + 1);
+    if (!/^[0-9a-f]{64}$/.test(want)) corrupt(`journal-tag-format at ${out.length}`);
     const tag = mac(Buffer.concat([JDOM, prev, Buffer.from(json, 'utf8')]));
-    if (i < 0 || !tagEq(tag, Buffer.from(l.slice(i + 1), 'hex'))) corrupt(`journal-mac at ${out.length}`);
+    if (!tagEq(tag, Buffer.from(want, 'hex'))) corrupt(`journal-mac at ${out.length}`);
     const o = JSON.parse(json);
     if (o.seq !== out.length) corrupt('journal-seq');
     out.push(o); prev = tag;
