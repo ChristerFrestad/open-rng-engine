@@ -20,7 +20,7 @@ import { validatePlan, memoryGate, hbGuardFields } from './a25-8-plan.mjs';
 import { createEvents, eventsGenesis, verifyEvents, EventsError } from './a25-8-events.mjs';
 import { walCommitThenIngest, verifyChain, genesisTag, headCheck, replay, WalError } from './a25-8-wal.mjs';
 import { stopDecision, STOP_REASONS, DISCARD_CAP, SIGTERM_HANDLED_EXIT } from './a25-8-stop-decision.mjs';
-import { encodeCkpt, decodeCkpt, checkBinding, checkSlice, CkptError, splitKey, keyCommit, macFn, journalGenesis, journalLine, verifyJournal, GENERATOR, EXIT_A25_8_BINDING } from './a25-8-ckpt.mjs';
+import { encodeCkpt, decodeCkpt, checkBinding, checkSlice, CkptError, splitKey, keyCommit, macFn, tagEq, journalGenesis, journalLine, verifyJournal, GENERATOR, EXIT_A25_8_BINDING } from './a25-8-ckpt.mjs';
 import { makeIo, pairIo, IoError } from './a25-8-io.mjs';
 import { Sha256 } from './sha256-resumable.mjs';
 import { FrameReader, FRAME, codecFor } from './stream-frames.mjs';
@@ -185,7 +185,7 @@ export async function runSession(opts) {
   // T-PATH (r8-e4 / R-FI): the test-only injection hook is loaded only under a fault_injection:true plan (an INJ run_id).
   if (seams.hook !== undefined && plan.fault_injection !== true) throw new Error('supervisor: T-PATH: an injection hook outside a fault_injection plan');
   if (!grant || typeof grant.next !== 'function' || typeof grant.proof !== 'function' || typeof grant.live !== 'function') throw new Error('supervisor: a live evidence grant view is required (A25-1)');
-  const keys = splitKey(key); const mac = macFn(keys.K_mac); const kc = keyCommit(key);
+  const keys = splitKey(key, plan.run_id); const mac = macFn(keys.K_mac); const kc = keyCommit(key);
   const io = makeIo(seams.fsync); const L = layout(runDir, mirrorDir);
   for (const d of [L.run, L.ckpt, L.wal, L.payload, L.ctl, L.mirror, L.mckpt, L.mwal]) io.mkdir0700(d);
   const mono = () => { const v = seams.monoNs(); if (typeof v !== 'bigint') throw new Error('seam monoNs must return bigint'); return v; };
@@ -519,7 +519,7 @@ function replaySegment(ctx, p, seg) {
     if (a.records.length - n > 1 || b.records.length - n > 1) throw new WalError(99, 'mirror-diverged');
     if (a.torn || b.torn || a.records.length !== b.records.length) emit({ kind: 'wal-torn-tail', stream: p.s.id, part: p.j, seg, file: f, dropped_records: Math.abs(a.records.length - b.records.length) + (a.torn ? 1 : 0) + (b.torn ? 1 : 0) });
     const recs = a.records.slice(0, n);
-    for (let i = 0; i < n; i++) if (!recs[i].tag.equals(b.records[i].tag)) throw new WalError(99, 'mirror-record-mismatch');
+    for (let i = 0; i < n; i++) if (!tagEq(recs[i].tag, b.records[i].tag)) throw new WalError(99, 'mirror-record-mismatch');
     const segIngested = p.ingested - p.segStart[seg];
     replay(recs, segIngested, (h, bytes) => {
       const vals = []; for (let i = 0; i < h.count; i++) vals.push(p.codec.decode(bytes, i * p.s.outcome_bytes));
@@ -868,7 +868,7 @@ function spawnSegment(ctx, p, seg, c) {
 // Accumulator state is never read before composition (T-L "inspect is refused before composition"): refused unless the
 // log has session-end complete.
 export function readFinalState({ plan, runDir, mirrorDir, key, binding, fsync, consumersFor, kTests }) {
-  const keys = splitKey(key); const mac = macFn(keys.K_mac); const io = makeIo(fsync); const L = layout(runDir, mirrorDir);
+  const keys = splitKey(key, plan.run_id); const mac = macFn(keys.K_mac); const io = makeIo(fsync); const L = layout(runDir, mirrorDir);
   const log = readLog(mac, L, plan.run_id, plan.plan_digest, io);
   if (!logState(log.lines).complete) throw new Error('A25-8: final state refused before the run is complete (D22-8)');
   const jl = verifyJournal(mac, io.read(L.journal), plan.run_id, plan.plan_digest).lines;

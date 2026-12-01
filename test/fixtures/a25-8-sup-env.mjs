@@ -12,7 +12,7 @@ import { splitSegments, TIMING, a8PlanDigest } from '../../verification/harness/
 export const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const FAKE = join(ROOT, 'test/fixtures/r-g64-fake-helper.mjs');
 export const K = P.loadKTests(ROOT);
-export const KEY = Buffer.concat([createHash('sha256').update('a25-8 test K_run, not a secret').digest(), createHash('sha256').update('a25-8 test K_mac, not a secret').digest()]);
+export const KEY = createHash('sha256').update('a25-8 test K_run, not a secret').digest(); // 32 B K_run; K_mac/K_enc/K_nonce by HKDF (K3)
 export const BS_SHA = createHash('sha256').update(readFileSync(join(ROOT, 'tools/ci/entropy-backstop.mjs'))).digest('hex');
 const MARKED = () => globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')]?.evidence ?? null;
 const SPAWNED = new WeakMap();

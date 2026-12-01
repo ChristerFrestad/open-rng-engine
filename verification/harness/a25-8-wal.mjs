@@ -15,6 +15,8 @@ const DOM = Buffer.from('A25-8 wal v1', 'latin1');
 const DOM_GEN = Buffer.from('A25-8 wal v1 genesis', 'latin1');
 
 export class WalError extends Error { constructor(code, why) { super(`${code} ${why}`); this.code = code; this.why = why; } }
+// K3: constant-time tag comparison (no early exit on the first differing byte).
+const ctEq = (a, b) => { if (!Buffer.isBuffer(a) || !Buffer.isBuffer(b) || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; };
 const fail = (why) => { throw new WalError(99, why); }; // 99 wal-trunc: sticky HOLD + FINDING
 
 const u32 = (b, o, v) => { if (!Number.isSafeInteger(v) || v < 0 || v > 0xffffffff) fail('field-range'); b.writeUInt32BE(v, o); };
@@ -66,7 +68,7 @@ export function verifyChain(mac, buf, expect) {
     if (rest < full) { torn = true; break; } // only the last record can be short: nothing follows it by construction
     const hb = buf.subarray(o, o + HDR_BYTES), bytes = buf.subarray(o + HDR_BYTES, o + HDR_BYTES + h.byte_len);
     const tag = buf.subarray(o + HDR_BYTES + h.byte_len, o + full);
-    if (!recordTag(mac, prev, hb, bytes).equals(tag)) fail('mac'); // M-A8-92 anchor: never a torn tail
+    if (!ctEq(recordTag(mac, prev, hb, bytes), tag)) fail('mac'); // M-A8-92 anchor: never a torn tail
     if (!h.run_id.equals(expect.run_id) || h.part !== expect.part || h.seg !== expect.seg) fail('splice'); // M-A8-103
     if (h.batch !== b0 + out.length) fail('order'); // gap, duplicate or reorder (M-A8-89, M-A8-90)
     if (h.first_outcome_idx !== next) fail('offset');
@@ -84,7 +86,7 @@ export function verifyChain(mac, buf, expect) {
 // r8 §7 step 3 (W4): the WAL head must be at or beyond the last MACed hb head and the checkpoint coverage.
 export function headCheck(head, hbHead, ckptJournaled) {
   if (head.batch < hbHead.batch) fail('head-behind-hb'); // M-A8-104 anchor
-  if (head.batch === hbHead.batch && hbHead.batch >= 0 && !head.tag.equals(hbHead.tag)) fail('head-tag-mismatch');
+  if (head.batch === hbHead.batch && hbHead.batch >= 0 && !ctEq(head.tag, hbHead.tag)) fail('head-tag-mismatch');
   if (head.journaled < ckptJournaled) fail('head-behind-checkpoint');
   return true;
 }

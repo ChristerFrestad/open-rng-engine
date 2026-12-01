@@ -9,7 +9,7 @@
 // Header (plaintext, no state): { v:2, run_id, plan_digest, binding, key_commit, slice:{stream, j}, gen, k, segs_done,
 //   payload_len, generator:'os-csprng/stateless', blobs:[{id,len}], events_seq, session }
 // Blobs (state, encrypted): 'sha' d_j midstate (108 B), 'counters' JSON, 'acc:<x>:<prop>' each fixed accumulator array.
-import { createCipheriv, createDecipheriv, createHash, createHmac } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
 export const MAGIC = Buffer.from('A25-8CK2', 'latin1');
 export const EXIT_A25_8_CKPT_CORRUPT = 96;
@@ -20,24 +20,31 @@ const corrupt = (why) => { throw new CkptError(EXIT_A25_8_CKPT_CORRUPT, why); };
 const sha = (b) => createHash('sha256').update(b).digest();
 const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v); return b; };
 
-// ---- keys (K-b: one 64-byte 0400 file in a 0700 keys/ dir outside the run tree and never mirrored) ----
-export const KEY_BYTES = 64;
-export function splitKey(key) {
+// ---- keys (r2 D1 / Sec K3: K_run is 32 bytes in a K-b file, 0400 in a 0700 keys/ dir outside the run tree, never
+// mirrored. K_mac, K_enc, K_nonce = HKDF-SHA256(K_run, salt = run_id, info "A25-8 mac v2" | "A25-8 enc v2" | "A25-8 nonce v2").) ----
+export const KEY_BYTES = 32;
+export const HKDF_INFO = Object.freeze({ K_mac: 'A25-8 mac v2', K_enc: 'A25-8 enc v2', K_nonce: 'A25-8 nonce v2' });
+export function splitKey(key, run_id) {
   if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) throw new CkptError(EXIT_A25_8_BINDING, 'key-length');
-  return Object.freeze({ K_run: Buffer.from(key.subarray(0, 32)), K_mac: Buffer.from(key.subarray(32)) });
+  if (typeof run_id !== 'string' || run_id === '') throw new CkptError(EXIT_A25_8_BINDING, 'key-salt');
+  const d = (info) => Buffer.from(hkdfSync('sha256', key, Buffer.from(run_id, 'utf8'), Buffer.from(info, 'utf8'), 32));
+  return Object.freeze({ K_mac: d(HKDF_INFO.K_mac), K_enc: d(HKDF_INFO.K_enc), K_nonce: d(HKDF_INFO.K_nonce) });
 }
+// K3: every tag and commit comparison is constant-time (length mismatch is a plain false).
+export const tagEq = (a, b) => Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.length === b.length && timingSafeEqual(a, b);
 export const keyCommit = (key) => sha(Buffer.concat([Buffer.from('A25-8 key commit v1\0', 'latin1'), key])).toString('hex');
 export const macFn = (K_mac) => (bytes) => createHmac('sha256', K_mac).update(bytes).digest();
 
-export function ckptIv(stream, j, gen, session) {
-  return sha(Buffer.from(`A25-8 ckpt iv v1\0${stream}\0${j}\0${gen}\0${session}`, 'utf8')).subarray(0, 12);
+// B-NONCE: unique per (part, gen, session); keyed by K_nonce so it is not predictable without the key.
+export function ckptIv(stream, j, gen, session, K_nonce) {
+  return createHmac('sha256', K_nonce).update(`A25-8 ckpt iv v2\0${stream}\0${j}\0${gen}\0${session}`, 'utf8').digest().subarray(0, 12);
 }
 
 export function encodeCkpt(header, blobs, keys) {
   const h = { ...header, blobs: blobs.map((b) => ({ id: b.id, len: b.bytes.length })) };
   const hj = Buffer.from(JSON.stringify(h), 'utf8');
-  const iv = ckptIv(h.slice.stream, h.slice.j, h.gen, h.session);
-  const c = createCipheriv('aes-256-gcm', keys.K_run, iv);
+  const iv = ckptIv(h.slice.stream, h.slice.j, h.gen, h.session, keys.K_nonce);
+  const c = createCipheriv('aes-256-gcm', keys.K_enc, iv);
   c.setAAD(Buffer.concat([MAGIC, hj]));
   const ct = Buffer.concat([c.update(Buffer.concat(blobs.map((b) => b.bytes))), c.final()]);
   const body = Buffer.concat([MAGIC, u32(hj.length), hj, iv, u32(ct.length), ct, c.getAuthTag()]);
@@ -49,7 +56,7 @@ export function decodeCkpt(buf, keys) {
   if (!Buffer.isBuffer(buf) || buf.length < MAGIC.length + 4 + 2 + 12 + 4 + 16 + 32) corrupt('length');
   if (!buf.subarray(0, 8).equals(MAGIC)) corrupt('magic');
   const body = buf.subarray(0, buf.length - 32), tag = buf.subarray(buf.length - 32);
-  if (!macFn(keys.K_mac)(body).equals(tag)) corrupt('hmac'); // M-A8-17 anchor
+  if (!tagEq(macFn(keys.K_mac)(body), tag)) corrupt('hmac'); // M-A8-17 anchor
   const hlen = body.readUInt32BE(8);
   if (12 + hlen + 12 + 4 + 16 > body.length) corrupt('header-length');
   const hj = body.subarray(12, 12 + hlen);
@@ -60,7 +67,7 @@ export function decodeCkpt(buf, keys) {
   if (o + clen + 16 !== body.length) corrupt('cipher-length');
   const ct = body.subarray(o, o + clen), gtag = body.subarray(o + clen);
   let plain;
-  try { const d = createDecipheriv('aes-256-gcm', keys.K_run, iv); d.setAAD(Buffer.concat([MAGIC, hj])); d.setAuthTag(gtag); plain = Buffer.concat([d.update(ct), d.final()]); } catch { corrupt('gcm'); }
+  try { const d = createDecipheriv('aes-256-gcm', keys.K_enc, iv); d.setAAD(Buffer.concat([MAGIC, hj])); d.setAuthTag(gtag); plain = Buffer.concat([d.update(ct), d.final()]); } catch { corrupt('gcm'); }
   if (!Array.isArray(header.blobs)) corrupt('blobs');
   const blobs = new Map(); let p = 0;
   for (const b of header.blobs) {
@@ -115,7 +122,7 @@ export function verifyJournal(mac, buf, run_id, plan_digest) {
     const i = l.lastIndexOf('\t');
     const json = l.slice(0, i);
     const tag = mac(Buffer.concat([JDOM, prev, Buffer.from(json, 'utf8')]));
-    if (i < 0 || tag.toString('hex') !== l.slice(i + 1)) corrupt(`journal-mac at ${out.length}`);
+    if (i < 0 || !tagEq(tag, Buffer.from(l.slice(i + 1), 'hex'))) corrupt(`journal-mac at ${out.length}`);
     const o = JSON.parse(json);
     if (o.seq !== out.length) corrupt('journal-seq');
     out.push(o); prev = tag;

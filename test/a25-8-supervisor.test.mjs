@@ -48,7 +48,7 @@ test('A25-8 main path: uninterrupted run completes, EVENTS chain verifies, every
   const ev = events(r.runDir);
   assert.equal(ev.filter((o) => o.kind === 'part-done').length, 2);
   assert.equal(ev.at(-1).kind, 'session-end'); assert.equal(ev.at(-1).reason, 'complete');
-  const mac = macFn(splitKey(E.KEY).K_mac);
+  const mac = macFn(splitKey(E.KEY, 'a8t').K_mac);
   const buf = readFileSync(join(r.runDir, 'run', 'EVENTS.s1'));
   const v = verifyEvents(mac, buf, { run_id: 'a8t', plan_digest: E.a8Plan({ ...PLAN, extra: { fault_injection: true } }).plan_digest });
   assert.ok(v.length >= 10);
@@ -278,4 +278,15 @@ test('A25-8 T-PATH: an injection hook under a fault_injection:false plan is refu
     seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id), hook: () => {} }) }), /T-PATH/);
   await assert.rejects(() => runSession({ plan: { ...plan, workers: 3 }, runDir: join(d, 'run2'), mirrorDir: join(d, 'run2', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding,
     seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }), /plan_digest-mismatch/);
+});
+
+test('K3: 32-byte K_run, HKDF-SHA256 (salt run_id, 3 labels) gives distinct keys; other lengths or no salt refused', async () => {
+  const { hkdfSync } = await import('node:crypto');
+  const { HKDF_INFO, tagEq } = await import('../verification/harness/a25-8-ckpt.mjs');
+  const k = splitKey(E.KEY, 'a8t');
+  assert.deepEqual(k.K_mac, Buffer.from(hkdfSync('sha256', E.KEY, Buffer.from('a8t'), Buffer.from(HKDF_INFO.K_mac), 32)));
+  assert.equal(new Set([k.K_mac, k.K_enc, k.K_nonce].map((b) => b.toString('hex'))).size, 3);
+  assert.notDeepEqual(splitKey(E.KEY, 'a8u').K_mac, k.K_mac, 'salt = run_id');
+  assert.throws(() => splitKey(Buffer.alloc(64), 'a8t')); assert.throws(() => splitKey(E.KEY, ''));
+  assert.equal(tagEq(Buffer.alloc(32), Buffer.alloc(31)), false); assert.equal(tagEq(Buffer.alloc(32, 1), Buffer.alloc(32, 1)), true);
 });

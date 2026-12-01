@@ -3,6 +3,8 @@
 // and only then returned (G-N1: MACed and fdatasync'd before any action that relies on the line). Any I/O error
 // throws EventsError: the caller treats it as FINDING + HOLD with no retry (r8 §8).
 // Line: <json>\t<tag hex>\n ; json has no tab or newline (JSON.stringify escapes them).
+// K3: constant-time tag comparison (no early exit on the first differing byte).
+const ctEq = (a, b) => { if (!Buffer.isBuffer(a) || !Buffer.isBuffer(b) || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; };
 export const KINDS = Object.freeze(['hb', 'commit', 'finding', 'hold', 'hold-continue', 'hold-for-review', 'sup-exit',
   'operator-stop', 'consumed', 'lapsed', 'clock-gap', 'resume', 'refused', 'hold-for-review-lift',
   // A25-8 build (t1849u), append-only additions: session bookkeeping, the r8 §6 wal-delete line, the e1 E4 torn-tail
@@ -47,7 +49,8 @@ export function verifyEvents(mac, buf, { run_id, plan_digest, start = null }) {
     if (i < 0) throw new EventsError('format');
     const json = l.slice(0, i);
     const tag = mac(Buffer.concat([DOM, prev, Buffer.from(json, 'utf8')]));
-    if (hex(tag) !== l.slice(i + 1)) throw new EventsError(`mac at seq ${seq0 + out.length}`);
+    const want = l.slice(i + 1);
+    if (!/^[0-9a-f]{64}$/.test(want) || !ctEq(tag, Buffer.from(want, 'hex'))) throw new EventsError(`mac at seq ${seq0 + out.length}`);
     const o = JSON.parse(json);
     if (o.seq !== seq0 + out.length || o.run_id !== run_id || !KINDS.includes(o.kind)) throw new EventsError(`chain at seq ${seq0 + out.length}`);
     out.push(o); prev = tag;

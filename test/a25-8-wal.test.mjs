@@ -123,7 +123,7 @@ export const MUTANTS = [
   ['M-A8-88', "  io.syncMirror(); // M-A8-88 anchor", ''],
   ['M-A8-89', "    if (r.hdr.first_outcome_idx !== Math.max(at, fromJournaled)) fail('replay-gap'); // M-A8-89\n    ingest(r.hdr, r.bytes); at = end;", "    if (r === records[1]) { at = end; continue; }\n    ingest(r.hdr, r.bytes); at = end;"],
   ['M-A8-90', "    ingest(r.hdr, r.bytes); at = end;", "    ingest(r.hdr, r.bytes); if (r === records[0]) ingest(r.hdr, r.bytes); at = end;"],
-  ['M-A8-92', "if (!recordTag(mac, prev, hb, bytes).equals(tag)) fail('mac');", "if (!recordTag(mac, prev, hb, bytes).equals(tag)) { torn = true; break; }"],
+  ['M-A8-92', "if (!ctEq(recordTag(mac, prev, hb, bytes), tag)) fail('mac');", "if (!ctEq(recordTag(mac, prev, hb, bytes), tag)) { torn = true; break; }"],
   ['M-A8-103', "if (!h.run_id.equals(expect.run_id) || h.part !== expect.part || h.seg !== expect.seg) fail('splice');", ''],
   ['M-A8-104', "  if (head.batch < hbHead.batch) fail('head-behind-hb');", ''],
   ['M-A8-106', "  return Math.max(at, fromJournaled);", "  return Math.max(at, fromJournaled) + 1;"],
