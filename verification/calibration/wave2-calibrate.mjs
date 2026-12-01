@@ -4,15 +4,15 @@
 // R = 1000 reps x 26 entries; M_cal 4.2e6 pairs (serial d = 641), 500,000 otherwise (W2-C1).
 // WRITTEN, NOT RUN: it runs only after the control of this code (CONTROL-REQUEST-3), on the box, at idle priority,
 // within a hard budget of 10 core-hours. Guards (all refuse before any work):
-//   --after-control <CONTROL-RESULT file>  required; the file must exist and contain "PASS";
+//   --after-control <release file>  required; exact first-line verdict, the commit = repo HEAD, the 3 wave-2 digests (L-R3-1);
 //   process niceness must be 19 (start it with: nice -n 19 ionice -c3 node ... ); SCHED_IDLE is the operator's choice;
 //   cumulative worker CPU time is checked after every task; at >= 10 core-h the run stops (entries done are kept).
 // Resumable per entry (<run-dir>/entry-NN.json, atomic, with digests). Default run dir under /workspace/rng-backup.
 // Usage: nice -n 19 ionice -c3 node verification/calibration/wave2-calibrate.mjs --after-control F [--entries i,j] [--reps R] [--run-dir D] [--out F]
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { availableParallelism, getPriority } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ENTRIES, STATISTIC as S, mCal, replicate } from './wave2-source.mjs';
@@ -21,10 +21,40 @@ import { ADAPTER_ID, KEY_HEX } from '../labkit/aes-ctr-ref.mjs';
 
 export const BUDGET_CORE_S = 10 * 3600;
 const SELF = fileURLToPath(import.meta.url);
-export function guard(argv, { priority = getPriority(), exists = existsSync, read = (f) => readFileSync(f, 'utf8') } = {}) {
+// L-R3-1 (CoS 23:35): the release file is a dedicated file whose FIRST line is exactly one of RELEASE_VERDICTS, and which
+// names the controlled commit ("commit: <7-40 hex>", a prefix of the repo HEAD) and the three wave-2 digests
+// ("wave2-statistic.mjs: <sha256>", "wave2-source.mjs: <sha256>", "wave2-calibrate.mjs: <sha256>"), each equal to the
+// file on disk. Anything else refuses.
+export const RELEASE_VERDICTS = Object.freeze(['VERDICT: PASS', 'VERDICT: PASS-WITH-FINDINGS (no Medium or higher)']);
+export const DIGEST_FILES = Object.freeze({ 'wave2-statistic.mjs': '../statistic/wave2-statistic.mjs', 'wave2-source.mjs': './wave2-source.mjs', 'wave2-calibrate.mjs': './wave2-calibrate.mjs' });
+export function currentDigests() { return Object.fromEntries(Object.entries(DIGEST_FILES).map(([k, f]) => [k, createHash('sha256').update(readFileSync(new URL(f, import.meta.url))).digest('hex')])); }
+// HEAD of the repo this file is in, read from .git without a child process (dir or worktree "gitdir:" file; loose or packed ref).
+export function repoHead(root = fileURLToPath(new URL('../..', import.meta.url))) {
+  try {
+    let g = join(root, '.git');
+    if (!statSync(g).isDirectory()) { const m = /^gitdir: (.+)$/m.exec(readFileSync(g, 'utf8')); if (!m) return null; g = resolve(root, m[1].trim()); }
+    const head = readFileSync(join(g, 'HEAD'), 'utf8').trim();
+    if (/^[0-9a-f]{40}$/.test(head)) return head;
+    const ref = /^ref: (.+)$/.exec(head); if (!ref) return null;
+    const common = existsSync(join(g, 'commondir')) ? resolve(g, readFileSync(join(g, 'commondir'), 'utf8').trim()) : g;
+    for (const base of [g, common]) { const f = join(base, ref[1]); if (existsSync(f)) return readFileSync(f, 'utf8').trim(); }
+    const packed = join(common, 'packed-refs');
+    if (existsSync(packed)) for (const l of readFileSync(packed, 'utf8').split('\n')) { const [sha, name] = l.split(' '); if (name === ref[1]) return sha; }
+    return null;
+  } catch { return null; }
+}
+export function guard(argv, { priority = getPriority(), exists = existsSync, read = (f) => readFileSync(f, 'utf8'), digests = currentDigests, head = repoHead } = {}) {
   const i = argv.indexOf('--after-control'); const f = i > 0 ? argv[i + 1] : null;
-  if (!f) return 'refused: --after-control <CONTROL-RESULT file> is required (runs only after control)';
-  if (!exists(f) || !/\bPASS\b/.test(read(f))) return `refused: ${f} is missing or has no PASS verdict`;
+  if (!f) return 'refused: --after-control <release file> is required (runs only after control)';
+  if (!exists(f)) return `refused: ${f} is missing`;
+  const lines = read(f).split('\n').map((l) => l.replace(/\r$/, ''));
+  if (!RELEASE_VERDICTS.includes(lines[0])) return `refused: first line of ${f} is not exactly one of: ${RELEASE_VERDICTS.join(' | ')}`;
+  const field = (k) => { const hits = lines.filter((l) => l.startsWith(`${k}: `)); return hits.length === 1 ? hits[0].slice(k.length + 2).trim() : null; };
+  const c = field('commit'); const h = head();
+  if (!c || !/^[0-9a-f]{7,40}$/.test(c)) return 'refused: release file must name exactly one commit (7-40 lowercase hex)';
+  if (!h || !h.startsWith(c)) return `refused: release commit ${c} is not the repo HEAD ${h}`;
+  const want = digests();
+  for (const [k, v] of Object.entries(want)) { const got = field(k); if (got !== v) return `refused: ${k} digest ${got} != file ${v}`; }
   if (priority !== 19) return `refused: niceness ${priority}, must be 19 (nice -n 19 ionice -c3)`;
   return null;
 }

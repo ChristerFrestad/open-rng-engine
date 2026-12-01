@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { ENTRIES, mCal, M_CAL, M_CAL_641, STREAM_BASE, replicate, refSource } from '../verification/calibration/wave2-source.mjs';
-import { guard, BUDGET_CORE_S } from '../verification/calibration/wave2-calibrate.mjs';
+import { guard, BUDGET_CORE_S, currentDigests, repoHead } from '../verification/calibration/wave2-calibrate.mjs';
 import * as S from '../verification/statistic/wave2-statistic.mjs';
 
 test('W2-C1: M_cal 4.2e6 pairs for serial d = 641, 500,000 for the other 25; E >= 5 per cell at M_cal', () => {
@@ -20,12 +20,25 @@ test('calibration plan: 26 entries on streams 101..126 (disjoint from wave 1), 1
   assert.equal(ENTRIES.length, 26); assert.deepEqual(ENTRIES.map((e) => e.stream), Array.from({ length: 26 }, (_, i) => i + STREAM_BASE));
   assert.equal(STREAM_BASE, 101); assert.equal(BUDGET_CORE_S, 36000);
 });
-test('calibration guard: refuses without --after-control, without a PASS result, and outside nice 19', () => {
+test('L-R3-1 calibration guard: exact verdict line, commit = HEAD, the three wave-2 digests, nice 19', () => {
+  const D = currentDigests(); const H = repoHead(); assert.match(H, /^[0-9a-f]{40}$/);
+  const body = (first, extra = {}) => [first, `commit: ${extra.commit ?? H.slice(0, 7)}`, ...Object.entries({ ...D, ...extra.d }).map(([k, v]) => `${k}: ${v}`)].join('\n') + '\n';
+  const g = (text, o = {}) => guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => text, priority: 19, ...o });
   assert.match(guard(['node', 'x']), /--after-control/);
-  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => false, priority: 19 }), /missing or has no PASS/);
-  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => 'VERDICT: FAIL', priority: 19 }), /no PASS/);
-  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => 'VERDICT: PASS', priority: 0 }), /niceness 0/);
-  assert.equal(guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => 'VERDICT: PASS', priority: 19 }), null);
+  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => false }), /missing/);
+  assert.equal(g(body('VERDICT: PASS')), null);
+  assert.equal(g(body('VERDICT: PASS-WITH-FINDINGS (no Medium or higher)')), null);
+  for (const bad of ['VERDICT: PASS-WITH-FINDINGS', '## Verdict: PASS-WITH-FINDINGS, with 1 Medium (M-C)', 'VERDICT: NOT PASS', 'VERDICT: PASS ', '26/26 PASS', '']) assert.match(g(body(bad)), /first line/, JSON.stringify(bad));
+  assert.match(g('foo\nVERDICT: PASS\n'), /first line/, 'the verdict must be the first line');
+  assert.match(g(body('VERDICT: PASS', { commit: '0000000' })), /not the repo HEAD/);
+  assert.match(g(body('VERDICT: PASS', { commit: 'zz' })), /exactly one commit/);
+  assert.match(g(body('VERDICT: PASS') + `commit: ${H.slice(0, 8)}\n`), /exactly one commit/, 'two commit lines');
+  for (const k of Object.keys(D)) assert.match(g(body('VERDICT: PASS', { d: { [k]: 'f'.repeat(64) } })), new RegExp(`${k.replace('.', '\\.')} digest`));
+  assert.match(g(body('VERDICT: PASS').split('\n').filter((l) => !l.startsWith('wave2-source.mjs')).join('\n')), /wave2-source\.mjs digest null/);
+  assert.match(g(body('VERDICT: PASS'), { priority: 0 }), /niceness 0/);
+  assert.match(g(body('VERDICT: PASS'), { head: () => null }), /not the repo HEAD/);
+  // the round-3 control result (PASS-WITH-FINDINGS with a Medium) must not unlock it
+  assert.match(g('# CONTROL-RESULT-3\n\n## Verdict: PASS-WITH-FINDINGS, with 1 Medium (M-C), so NO PASS file\n'), /first line/);
   const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs'], { encoding: 'utf8', timeout: 30000 });
   assert.equal(r.status, 2); assert.match(r.stderr, /refused: --after-control/);
 });
