@@ -4,7 +4,12 @@
 // throws EventsError: the caller treats it as FINDING + HOLD with no retry (r8 §8).
 // Line: <json>\t<tag hex>\n ; json has no tab or newline (JSON.stringify escapes them).
 export const KINDS = Object.freeze(['hb', 'commit', 'finding', 'hold', 'hold-continue', 'hold-for-review', 'sup-exit',
-  'operator-stop', 'consumed', 'lapsed', 'clock-gap', 'resume', 'refused', 'hold-for-review-lift']);
+  'operator-stop', 'consumed', 'lapsed', 'clock-gap', 'resume', 'refused', 'hold-for-review-lift',
+  // A25-8 build (t1849u), append-only additions: session bookkeeping, the r8 §6 wal-delete line, the e1 E4 torn-tail
+  // line, the IMPL-NOTES N6 ack line, the S-2 discard line, replay bracketing, spawn records (e1 E5), part-done and T-K
+  // samples (r8 §10).
+  'session', 'session-end', 'spawn', 'part-done', 'discard', 'wal-delete', 'wal-torn-tail', 'gen-fallback', 'replay-start',
+  'replay-end', 'operator-stop-ack', 'events-tail-dropped', 'tk-sample']);
 const DOM = Buffer.from('A25-8 events v1', 'latin1');
 const DOM_GEN = Buffer.from('A25-8 events v1 genesis', 'latin1');
 export class EventsError extends Error { constructor(why) { super(`EVENTS ${why}`); this.why = why; } }
@@ -29,8 +34,11 @@ export function createEvents(io, mac, state, { boot_id, run_id }) {
   };
 }
 // Verify a whole EVENTS buffer from genesis. Returns the parsed objects; throws on any MAC, seq or format break.
-export function verifyEvents(mac, buf, { run_id, plan_digest }) {
-  let prev = eventsGenesis(mac, { run_id, plan_digest });
+// start (optional, A25-8 build): { prevTag, seq } continues a chain from an earlier session file (one EVENTS file per
+// session, so a torn tail of a dead session is never appended after); seq then counts from start.seq.
+export function verifyEvents(mac, buf, { run_id, plan_digest, start = null }) {
+  let prev = start ? start.prevTag : eventsGenesis(mac, { run_id, plan_digest });
+  const seq0 = start ? start.seq : 0;
   const out = [];
   const text = Buffer.from(buf).toString('utf8');
   if (text !== '' && !text.endsWith('\n')) throw new EventsError('torn-tail');
@@ -39,10 +47,11 @@ export function verifyEvents(mac, buf, { run_id, plan_digest }) {
     if (i < 0) throw new EventsError('format');
     const json = l.slice(0, i);
     const tag = mac(Buffer.concat([DOM, prev, Buffer.from(json, 'utf8')]));
-    if (hex(tag) !== l.slice(i + 1)) throw new EventsError(`mac at seq ${out.length}`);
+    if (hex(tag) !== l.slice(i + 1)) throw new EventsError(`mac at seq ${seq0 + out.length}`);
     const o = JSON.parse(json);
-    if (o.seq !== out.length || o.run_id !== run_id || !KINDS.includes(o.kind)) throw new EventsError(`chain at seq ${out.length}`);
+    if (o.seq !== seq0 + out.length || o.run_id !== run_id || !KINDS.includes(o.kind)) throw new EventsError(`chain at seq ${seq0 + out.length}`);
     out.push(o); prev = tag;
   }
+  if (start) out.headTag = prev;
   return out;
 }

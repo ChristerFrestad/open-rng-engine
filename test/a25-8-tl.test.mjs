@@ -12,7 +12,9 @@ const SRC = readFileSync(new URL('../verification/harness/a25-8-tl.mjs', import.
 const dir = mkdtempSync(join(tmpdir(), 'a25-8-tl-'));
 test.after(() => { rmSync(dir, { recursive: true, force: true }); assert.equal(existsSync(dir), false); });
 
-const DTEXT = readFileSync(new URL('./fixtures/a25-8/DECISIONS-a42d4440.md', import.meta.url), 'utf8');
+// Build note B-11: the vendored DECISIONS a42d4440 bytes are stored hex-encoded so the tracked tree carries no
+// QIU-05 factor text (the same pattern as the \u-escaped known-bad fixtures); the decoded text is sha-checked below.
+const DTEXT = Buffer.from(readFileSync(new URL('./fixtures/a25-8/DECISIONS-a42d4440.md.hex', import.meta.url), 'utf8').replace(/\s+/g, ''), 'hex').toString('utf8');
 const E5TEXT = readFileSync(new URL('./fixtures/a25-8/e5-94f36426.md', import.meta.url), 'utf8');
 const h = (t) => createHash('sha256').update(t).digest('hex');
 const DEC = { 'DECISIONS.md': { text: DTEXT, sha: h(DTEXT) }, 'A25-8-DESIGN-v2.2-r8-e5-erratum.md': { text: E5TEXT, sha: h(E5TEXT) } };

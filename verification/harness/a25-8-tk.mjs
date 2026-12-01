@@ -1,0 +1,236 @@
+// A25-8 T-K runner (t1849u build) for the frozen prereg 697dfdaf (O3) + sizing 19474f05 + HoQ R-FI ef3d9327.
+// Builds the COUNT plan (grid pairs, then fill rounds in a plan_digest-seeded order), the INJ list, the stop rule
+// (measured non-injection hb part-hours >= H_REF_TARGET AND every n_min row met; k_ref is never read for stopping),
+// the metrics report with review-tick exclusions (e5.4 P5; M-A8-171/173), k_ref/H_ref and the start gate (5e38732f).
+// NOT RUN: nothing here starts T-K. Execution goes through runTk(opts.runExecution), which the caller binds to the
+// supervisor under the evidence gate (closed in this build). Labels: values taken from the frozen files are cited;
+// ANTATT marks a build choice that the frozen files do not pin.
+import { createHash } from 'node:crypto';
+import { splitSegments, TIMING, a8PlanDigest } from './a25-8-supervisor.mjs';
+import { exposureFromHb, poissonUpper } from './a25-8-tq.mjs';
+import * as P from './run-plan.mjs';
+
+export const PREREG_SHA256 = '697dfdaf2524ceca41b05499dfcc2ed72520d75e9b70530b609126e1e7b2f18b';
+export const SIZING_SHA256 = '19474f05762d3677ca8f5b7c639de21ced1e28c47426a7b9129cdf1480829377';
+export const SEGS_SHA256 = 'af5d0e162cd4bb516a22f7f23ef49d3976151fd1fb18a6c96cbf61d5475cbbf5';
+export const H_RUN_PLAN = 1431.7; // prereg §1
+export const H_REF_TARGET = 715.9; // prereg §2: max(190.2, 0.5 * 1431.7)
+export const LAMBDA_MAX = 1 / H_RUN_PLAN; // prereg §3 (201f3ba5 (a))
+export const ALPHA = 0.05;
+export const W_PARTS = 8; // sizing: one segment = 8 parts x seg wall, W = 8 (ANTATT in the sizing itself)
+export const GRID_PAIRS = 5; // prereg §2 / sizing: 10 paired segments = 5 WAL-on + 5 WAL-off
+export const FILL_CHUNK = 3; // ANTATT: fill segments run as parts of up to 3 consecutive segments (gives the WAL-bytes row its 3 consecutive WAL-on segments)
+export const NMIN = Object.freeze({ // prereg §4
+  fsync: { min_batches: 299, max_excl: 0.20 },
+  overhead: { pairs: 5, max_frac: 0.02, max_excl: 0 },
+  wal_bytes: { consecutive_segments: 3, max_excl: 0 },
+  replay: { offsets: 8, classes: 3, max_excl: 0 },
+  rss: { segments: 2, with_ckpt_write: true, max_excl: 0 },
+});
+// Sizing table (19474f05) x seg-candidates r5 (af5d0e16, 12-min-target S_j) x r8 §3 B. rep = the K entry whose shape
+// the T-K stream uses: ANTATT (the sizing names the family and "worst shape" only).
+export const TK_ENTRIES = Object.freeze([
+  { key: 'randomInt/1', run: 1, rep: 'randomInt/chi2/min-0-max-281474976710656', part_outcomes: 31250000, S: 1, B: 32768, grid: 10, fill: 2 },
+  { key: 'weightedPick/1', run: 1, rep: 'weightedPick/chi2/weights-1-3-6', part_outcomes: 31250000, S: 1, B: 32768, grid: 10, fill: 2 },
+  { key: 'sample/1', run: 1, rep: 'sample/positional/n-80-k-20-position-1', part_outcomes: 31250000, S: 3, B: 4096, grid: 10, fill: 4 }, // B: not in r8 §3 (ANTATT: 4096)
+  { key: 'shuffle-52/1', run: 1, rep: 'shuffle/positional/n-52', part_outcomes: 31250000, S: 7, B: 4096, grid: 10, fill: 10 },
+  { key: 'shuffle-54/1', run: 1, rep: 'shuffle/positional/n-54', part_outcomes: 31250000, S: 7, B: 4096, grid: 10, fill: 10 },
+  { key: 'shuffle-104/1', run: 1, rep: 'shuffle/positional/n-104', part_outcomes: 3125000, S: 2, B: 2048, grid: 10, fill: 3 },
+  { key: 'shuffle-312/1', run: 1, rep: 'shuffle/positional/n-312', part_outcomes: 3125000, S: 5, B: 512, grid: 10, fill: 7 },
+  { key: 'shuffle-416/1', run: 1, rep: 'shuffle/positional/n-416', part_outcomes: 3125000, S: 6, B: 512, grid: 10, fill: 8 },
+  { key: 'shuffle-1000/1', run: 1, rep: 'shuffle/positional/n-1000', part_outcomes: 3125000, S: 12, B: 256, grid: 10, fill: 16 },
+  { key: 'shuffle-104/2', run: 2, rep: 'shuffle/positional/n-104', part_outcomes: 31250000, S: 13, B: 2048, grid: 10, fill: 18 },
+  { key: 'shuffle-312/2', run: 2, rep: 'shuffle/positional/n-312', part_outcomes: 31250000, S: 41, B: 1024, grid: 10, fill: 54 },
+  { key: 'shuffle-416/2', run: 2, rep: 'shuffle/positional/n-416', part_outcomes: 31250000, S: 52, B: 512, grid: 10, fill: 69 },
+  { key: 'shuffle-1000/2', run: 2, rep: 'shuffle/positional/n-1000', part_outcomes: 31250000, S: 119, B: 256, grid: 10, fill: 157 },
+]);
+// INJ class (R-FI 1, 2, 5): separate run_id, fault_injection:true; excluded from H_ref and k_ref except R-FI 3.
+export const INJ_REPLAY_CLASSES = Object.freeze(['randomInt/1', 'shuffle-52/1', 'shuffle-1000/2']);
+export const INJ_KILL_OFFSETS = Object.freeze([['batch-start', 1], ['before-fill', 1], ['before-fsync', 1], ['after-fsync', 1], ['before-fsync', 3], ['after-fsync', 3], ['seg-final', 1], ['hb', 1]]); // ANTATT: 8 offsets over the I4 hook set
+
+const sha = (s) => createHash('sha256').update(s).digest();
+// Deterministic order from plan_digest (sizing: "a fixed shuffled order, seeded from the plan_digest"). Not entropy:
+// a public, reproducible permutation (Fisher-Yates over SHA-256 counter words).
+export function seededOrder(n, seedHex) {
+  const a = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) {
+    const w = sha(`A25-8 tk order v1\0${seedHex}\0${i}`).readUInt32BE(0);
+    const lim = 2 ** 32 - (2 ** 32 % (i + 1));
+    let x = w, c = 0; while (x >= lim) x = sha(`A25-8 tk order v1\0${seedHex}\0${i}\0${++c}`).readUInt32BE(0);
+    const j = x % (i + 1); [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+// Segment length for an entry: the part split of seg-candidates r5 (first segment of splitSegments, multiple of L).
+export function segOutcomes(e, L) { return splitSegments(Math.floor(e.part_outcomes / L) * L, L, e.S)[0]; }
+
+// One execution = one supervisor run: one stream of W_PARTS parts, each of `segs` segments of the entry's length.
+export function executionPlan({ classId, idx, e, segs, wal, kTests, workers = W_PARTS, fault_injection = false }) {
+  const k = kTests.find((t) => t.id === e.rep); if (!k) throw new Error(`tk: ${e.rep} is not a K entry`);
+  const probe = P.buildPlan({ runId: 'probe', M: { [e.rep]: 1 }, N: 1, kTests });
+  const L = probe.streams[0].L, w = probe.streams[0].entries[0].w;
+  const seg = segOutcomes(e, L);
+  const callsPart = seg * segs;
+  const run_id = `${classId}-e${String(idx).padStart(4, '0')}`;
+  const base = P.buildPlan({ runId: run_id, M: { [e.rep]: Math.ceil((callsPart * W_PARTS) / w) }, N: W_PARTS, kTests });
+  const s = base.streams[0];
+  const stream = { ...s, segs: s.parts.map((n) => splitSegments(n, s.L, Math.min(segs, n / s.L))) };
+  const p = { run_id, base_plan_digest: P.planDigest(base), counted: false, fault_injection, wal, workers, v8_old_space_mb_helper: 256, v8_old_space_mb_parent: 1024,
+    heap_gate_frac: 0.9, rss_bound_bytes: 2 ** 34, operator_stop_window_s: 300, wal_batch_outcomes: { [s.id]: e.B }, ...TIMING, helper: P.HELPER_PLAN, streams: [stream],
+    tk: { entry: e.key, segs, seg_outcomes: seg, prereg_sha256: PREREG_SHA256, sizing_sha256: SIZING_SHA256 } };
+  return { ...p, plan_digest: a8PlanDigest(p) };
+}
+
+// The COUNT plan: grid first (per entry, per pair: WAL-on then WAL-off), then fill chunks in the seeded order.
+export function buildTkPlan({ kTests, entries = TK_ENTRIES, classId = 'tkc' }) {
+  const items = [];
+  for (const e of entries) for (let p = 0; p < e.grid / 2; p++) { items.push({ kind: 'grid', pair: p, e, segs: 1, wal: true }); items.push({ kind: 'grid', pair: p, e, segs: 1, wal: false }); }
+  const fill = [];
+  for (const e of entries) { let left = e.fill; while (left > 0) { const c = Math.min(FILL_CHUNK, left); fill.push({ kind: 'fill', e, segs: c, wal: true }); left -= c; } }
+  const head = sha(`A25-8 tk plan v1\0${PREREG_SHA256}\0${SIZING_SHA256}\0${SEGS_SHA256}\0${JSON.stringify(entries.map((e) => [e.key, e.rep, e.S, e.B, e.grid, e.fill]))}`).toString('hex');
+  const order = seededOrder(fill.length, head);
+  const all = [...items, ...order.map((i) => fill[i])];
+  return { plan_digest: head, executions: all.map((x, idx) => ({ ...x, idx, entry: x.e.key, plan: executionPlan({ classId: `${classId}-${head.slice(0, 8)}`, idx, e: x.e, segs: x.segs, wal: x.wal, kTests }) })) };
+}
+export function injList({ kTests, entries = TK_ENTRIES, classId = 'tki' }) {
+  const by = new Map(entries.map((e) => [e.key, e])); const out = []; let idx = 0;
+  for (const k of INJ_REPLAY_CLASSES) for (const [point, n] of INJ_KILL_OFFSETS) out.push({ kind: 'replay', entry: k, kill: { point, n }, plan: executionPlan({ classId, idx: idx++, e: by.get(k), segs: 2, wal: true, kTests, fault_injection: true }) });
+  for (const c of ['J2-a', 'J2-b', 'J2-c', 'J2-d', 'J2-e', 'T-CAUSE', 'T-CAP', 'T-ENOSPC', 'T-RSS']) out.push({ kind: 'fixture', case: c, plan: null }); // short fixtures (sizing: UKJENT, < 1 h); hooks not built in this build
+  return out;
+}
+
+// hb lines (one per tick interval, parts array) -> exposureFromHb records.
+export function hbRecords(events) {
+  const out = [];
+  for (const o of events) if (o.kind === 'hb') for (const p of o.parts) out.push({ part: p.part, t_mono_ns: BigInt(o.t_mono_ns), boot_id: o.boot_id, helper_live: p.helper_live === true });
+  return out;
+}
+export function partHours(events) { return exposureFromHb(hbRecords(events)); }
+// Review ticks (e5.4 P5): [t - dm, t] of every clock-gap line of class review. A pure tick excludes nothing (M-A8-173).
+export const reviewIntervals = (events) => events.filter((o) => o.kind === 'clock-gap' && o.class === 'review').map((o) => [BigInt(o.t_mono_ns) - BigInt(o.mono_delta_ms) * 1000000n, BigInt(o.t_mono_ns), o.seq]);
+const overlaps = (iv, t0, t1) => iv.some(([a, b]) => BigInt(t0) <= b && BigInt(t1) >= a);
+// One execution's samples from its EVENTS (tk-sample lines). Exclusion is per segment (B-8): every fdatasync sample of
+// a segment whose [t0, t1] overlaps a review interval is excluded, with the clock-gap seqs listed.
+export function samplesFromEvents(events) {
+  const iv = reviewIntervals(events);
+  const segs = events.filter((o) => o.kind === 'tk-sample' && o.sample === 'segment');
+  const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, excluded_by: iv.map((x) => x[2]) };
+  const bySeg = new Map();
+  for (const g of segs) {
+    const review = overlaps(iv, g.t0_mono_ns, g.t1_mono_ns);
+    out.review = out.review || review;
+    for (const ns of g.fsync_ns) out.fsync.push({ ns, review });
+    out.rss.push({ vmhwm_kb: g.vmhwm_kb, ckpt_write: g.ckpt_write === true, review });
+    if (g.wal) { const prev = bySeg.get(g.part) ?? 0; bySeg.set(g.part, prev + 1); out.walSegs.push({ part: g.part, seg: g.seg, bytes: g.wal_bytes, mirror_bytes: g.mirror_wal_bytes, consecutive: prev + 1 >= 3, review }); }
+  }
+  for (const r of events.filter((o) => o.kind === 'tk-sample' && o.sample === 'replay')) out.replay.push({ ns: r.ns, review: overlaps(iv, r.t0_mono_ns, r.t1_mono_ns) });
+  const ss = events.filter((o) => o.kind === 'session' || o.kind === 'resume'), se = events.filter((o) => o.kind === 'session-end');
+  if (segs.length) out.wall_ns = Number(BigInt(segs.at(-1).t1_mono_ns) - BigInt(segs.reduce((a, g) => (BigInt(g.t0_mono_ns) < a ? BigInt(g.t0_mono_ns) : a), BigInt(segs[0].t0_mono_ns))));
+  void ss; void se;
+  return out;
+}
+
+// Metrics. samples: { fsync: [{ns, review}], pairs: [{entry, on_ns, off_ns, review}], walSegs: [{entry, consecutive, review}],
+// replay: [{cls, offset, ns, review}], rss: [{entry, ckpt_write, vmhwm_kb, review}] }. review = the sample's interval
+// contains a review tick (P5); a pure tick never excludes (M-A8-173).
+export function metricsReport(s) {
+  const rows = {};
+  const ex = (arr) => ({ n: arr.length, kept: arr.filter((x) => !x.review), n_excluded: arr.filter((x) => x.review).length, excluded_frac: arr.length ? arr.filter((x) => x.review).length / arr.length : 0 });
+  { const r = ex(s.fsync ?? []); const v = r.kept.map((x) => Number(x.ns)).sort((a, b) => a - b);
+    const q = (f) => (v.length ? v[Math.min(v.length - 1, Math.ceil(f * v.length) - 1)] : null);
+    const mean = v.reduce((a, b) => a + b, 0) / (v.length || 1); const seq = r.kept.map((x) => Number(x.ns));
+    let num = 0, den = 0; for (let i = 0; i < seq.length; i++) { den += (seq[i] - mean) ** 2; if (i) num += (seq[i] - mean) * (seq[i - 1] - mean); }
+    const ok = r.kept.length >= NMIN.fsync.min_batches && r.excluded_frac <= NMIN.fsync.max_excl;
+    rows.fsync = { status: ok ? 'PASS' : 'HOLD', n: r.n, n_kept: r.kept.length, n_excluded: r.n_excluded, excluded_frac: r.excluded_frac, p50_ns: q(0.5), p99_ns: q(0.99), max_ns: v.at(-1) ?? null, lag1: den ? num / den : null,
+      why: ok ? null : r.kept.length < NMIN.fsync.min_batches ? `n ${r.kept.length} < ${NMIN.fsync.min_batches}` : `excluded ${r.excluded_frac} > ${NMIN.fsync.max_excl}` }; }
+  { const pairs = s.pairs ?? []; const rerun = pairs.filter((p) => p.review); const kept = pairs.filter((p) => !p.review);
+    const fr = kept.map((p) => (Number(p.on_ns) - Number(p.off_ns)) / Number(p.off_ns));
+    const ok = rerun.length === 0 && kept.length >= NMIN.overhead.pairs && fr.every((f) => f <= NMIN.overhead.max_frac);
+    rows.overhead = { status: ok ? 'PASS' : 'HOLD', n: kept.length, n_excluded: 0, rerun: rerun.length, fractions: fr, why: ok ? null : rerun.length ? 'pairs spanning a review tick must be re-run' : kept.length < NMIN.overhead.pairs ? `pairs ${kept.length} < 5` : 'a pair > 2%' }; }
+  for (const [k, need, arr] of [['wal_bytes', NMIN.wal_bytes.consecutive_segments, (s.walSegs ?? []).filter((x) => x.consecutive)], ['replay', NMIN.replay.offsets * NMIN.replay.classes, s.replay ?? []], ['rss', NMIN.rss.segments, s.rss ?? []]]) {
+    const r = ex(arr); const kept = k === 'rss' ? r.kept : r.kept; const ckpt = k === 'rss' ? kept.some((x) => x.ckpt_write) : true;
+    const ok = r.n_excluded === 0 && kept.length >= need && ckpt;
+    rows[k] = { status: ok ? 'PASS' : 'HOLD', n: r.n, n_kept: kept.length, n_excluded: r.n_excluded, why: ok ? null : r.n_excluded ? 'max excluded is 0' : !ckpt ? 'no RSS segment with a checkpoint write' : `n ${kept.length} < ${need}` };
+  }
+  return { rows, pass: Object.values(rows).every((r) => r.status === 'PASS') };
+}
+export const nminMet = (report) => report.pass;
+
+// Per-entry report (prereg §4 "n_min per (entry, W=8)"). Build notes: B-14 the statistical rows (fsync, overhead) and
+// the structural wal_bytes/rss rows are judged per entry; an entry whose sizing fill cannot give 3 consecutive WAL-on
+// segments in one part (fill < 3: randomInt, weightedPick) has an UNREACHABLE wal_bytes row, reported as HOLD and
+// raised as an open HoQ question (never papered over). B-15 the replay row comes from the INJ class, which runs after
+// COUNT, so it is checked in the final report, not in the COUNT stop rule.
+export function tkReport(samples, entries = TK_ENTRIES, { withReplay = false } = {}) {
+  const per = {}; let pass = true; const unreachable = [];
+  for (const e of entries) {
+    const pick = (k) => (samples[k] ?? []).filter((x) => x.entry === e.key);
+    const r = metricsReport({ fsync: pick('fsync'), pairs: pick('pairs'), walSegs: pick('walSegs'), rss: pick('rss'), replay: Array.from({ length: 24 }, () => ({ review: false })) });
+    delete r.rows.replay;
+    if (e.fill < NMIN.wal_bytes.consecutive_segments && r.rows.wal_bytes.status !== 'PASS') { r.rows.wal_bytes.unreachable = true; unreachable.push(`${e.key}:wal_bytes`); }
+    r.pass = Object.values(r.rows).every((x) => x.status === 'PASS');
+    per[e.key] = r.rows; pass = pass && r.pass;
+  }
+  let replay = null;
+  if (withReplay) { replay = metricsReport({ fsync: [], pairs: [], walSegs: [], rss: [], replay: samples.replay ?? [] }).rows.replay; pass = pass && replay.status === 'PASS'; }
+  return { entries: per, replay, pass, unreachable };
+}
+
+// Stop rule (prereg §2, sizing "Order and stop"): exposure-only. Takes no outcome and no k_ref.
+export function stopRule({ H_measured, report }) {
+  if (H_measured >= H_REF_TARGET && nminMet(report)) return 'stop';
+  if (report.unreachable?.length && Object.entries(report.entries ?? {}).every(([k, rows]) => Object.entries(rows).every(([m, x]) => x.status === 'PASS' || report.unreachable.includes(`${k}:${m}`)))) return H_measured >= H_REF_TARGET ? 'hold-unreachable' : 'continue';
+  return 'continue';
+}
+
+// k_ref over the COUNT executions (J4 l.101): every not-counted event, i.e. every FINDING line. INJ executions are
+// excluded except a FINDING whose cause is not the injected fault (R-FI 3): it counts with H 0 and is listed.
+export function kRefH({ count, inj = [] }) {
+  let k = 0, H = 0; const listed = [];
+  for (const x of count) { k += x.events.filter((o) => o.kind === 'finding').length; H += partHours(x.events); listed.push({ run_id: x.run_id, events_sha256: x.events_sha256, inj: false }); }
+  for (const x of inj) { const foreign = x.events.filter((o) => o.kind === 'finding' && !x.injectedCause(o)); k += foreign.length; listed.push({ run_id: x.run_id, events_sha256: x.events_sha256, inj: true, foreign_findings: foreign.length }); }
+  return { k_ref: k, H_ref: H, reference_list: listed };
+}
+// Start gate (5e38732f): no counted start iff P(Poisson(lambda_max * H_ref) >= k_ref) < 0.05. Disclosure if
+// k_ref > lambda_max * H_ref without rejection.
+export function startGate({ k_ref, H_ref, lambda_max = LAMBDA_MAX }) {
+  if (!Number.isInteger(k_ref) || k_ref < 0 || !(H_ref > 0)) throw new Error('startGate: bad input');
+  const mu = lambda_max * H_ref; const p = k_ref === 0 ? 1 : poissonUpper(mu, k_ref);
+  const hold = p < ALPHA;
+  return { mu, p, decision: hold ? 'HOLD-FOR-REVIEW' : 'GO', finding: hold, disclose: !hold && k_ref > mu };
+}
+
+// Orchestration. runExecution(plan, { kill? }) -> { run_id, events, events_sha256, samples }. Executions run one at a
+// time (COUNT before INJ, never concurrent). Extra whole fill rounds (same mix, same order) are appended until the
+// stop rule holds; maxRounds bounds this. k_ref is computed only after the COUNT loop ends.
+export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExtraRounds = 3, onProgress = () => {} }) {
+  const tk = buildTkPlan({ kTests, entries });
+  const count = []; const samples = { fsync: [], pairs: [], walSegs: [], replay: [], rss: [] };
+  const fillMix = tk.executions.filter((x) => x.kind === 'fill');
+  let queue = [...tk.executions]; let extra = 0; let H = 0; let report = tkReport(samples, entries); let idx = tk.executions.length;
+  const pending = new Map();
+  for (;;) {
+    while (queue.length) {
+      const x = queue.shift();
+      const r = await runExecution(x.plan, {});
+      const smp = samplesFromEvents(r.events);
+      count.push({ ...r, kind: x.kind, entry: x.entry }); H += partHours(r.events);
+      for (const k of Object.keys(samples)) if (k !== 'pairs') samples[k].push(...(smp[k] ?? []).map((v) => ({ ...v, entry: x.entry })));
+      if (x.kind === 'grid') { // pair the WAL-on and WAL-off walls
+        const key = `${x.entry}#${x.pair}`; const w = smp.wall_ns; const rv = smp.review === true;
+        if (!pending.has(key)) pending.set(key, { [x.wal ? 'on' : 'off']: w, review: rv });
+        else { const p = pending.get(key); p[x.wal ? 'on' : 'off'] = w; p.review = p.review || rv; pending.delete(key);
+          if (p.review) { queue.unshift({ ...x, wal: true, idx: idx++ }, { ...x, wal: false, idx: idx++ }); } // a pair spanning a review tick is re-run
+          else samples.pairs.push({ entry: x.entry, on_ns: p.on, off_ns: p.off, review: false }); }
+      }
+      onProgress({ idx: x.idx, kind: x.kind, entry: x.entry, H });
+    }
+    report = tkReport(samples, entries);
+    const sr = stopRule({ H_measured: H, report });
+    if (sr === 'stop') break;
+    if (sr === 'hold-unreachable') return { status: 'HOLD', why: `n_min rows unreachable at the frozen sizing: ${report.unreachable.join(', ')} (open for HoQ)`, H, report, count };
+    if (extra >= maxExtraRounds) return { status: 'HOLD', why: 'stop rule not met after the extra fill rounds', H, report, count };
+    extra += 1; queue = fillMix.map((x) => ({ ...x, idx: idx++ }));
+  }
+  return { status: 'COUNT-DONE', H, report, count, extra_rounds: extra };
+}

@@ -45,8 +45,9 @@ const probes = (M) => [...boundary(M),
   // Holm at the call site: a per-entry p of 0.04 with E=2 must not reject (k=1, pi=0.04).
   () => { const o = M.tqTrigger({ k_ref: 0, H_ref: 24, lambda_max: 1e3, runs: [{ entry: 'mid', k: 1, H: 1 }, { entry: 'z', k: 0, H: 1 }] });
     assert.ok(Math.abs(o.entries[0].p - 0.04) < 1e-12); assert.equal(o.primary.finding, false); assert.deepEqual(o.entries.map((e) => e.holm_reject), [false, false]); assert.deepEqual(o.hold.entries, []); },
-  // Pooled trigger: HOLD scope is every entry.
-  () => { const o = M.tqTrigger({ k_ref: 0, H_ref: 1, lambda_max: 1e3, runs: [{ entry: 'a', k: 3, H: 1 }, { entry: 'b', k: 2, H: 1 }] });
+  // Pooled trigger: HOLD scope is every entry. (Build note B-12: the earlier probe used k 3+2 = 5 at H_ref/H_run = 0.5,
+  // where Quant §6.5 needs k >= 8 (P(Binom(5, 2/3) = 5) = 0.13); k 5+4 = 9 gives (2/3)^9 = 0.026 < 0.05.)
+  () => { const o = M.tqTrigger({ k_ref: 0, H_ref: 1, lambda_max: 1e3, runs: [{ entry: 'a', k: 5, H: 1 }, { entry: 'b', k: 4, H: 1 }] });
     assert.equal(o.primary.finding, true); assert.equal(o.hold.all, true); assert.deepEqual(o.hold.entries, ['a', 'b']); },
   // Never a void, never a cutoff change.
   () => { for (const k of [0, 1, 5, 50]) { const o = M.tqTrigger({ k_ref: 0, H_ref: 1, lambda_max: 0.001, runs: [{ entry: 'a', k, H: 5 }] }); assert.equal(o.void, false); assert.equal(o.cutoff_change, false); } },

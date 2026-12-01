@@ -1,0 +1,237 @@
+// A25-8 build (t1849u): supervisor main path, kill -9 / reboot resume byte-identity (r8 §10 T-WAL-KILL), checkpoint
+// 96/97 and gen-1 fallback, cause holds (J1), operator stop (N6), T-FSYNC-ERR, T-RES, T-PM. Fake helper only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import * as E from './fixtures/a25-8-sup-env.mjs';
+import { runSession, readFinalState, splitSegments, checkSeams } from '../verification/harness/a25-8-supervisor.mjs';
+import { verifyEvents, eventsGenesis } from '../verification/harness/a25-8-events.mjs';
+import { splitKey, macFn } from '../verification/harness/a25-8-ckpt.mjs';
+
+const SCR = join(E.ROOT, 'test-scratch-a25-8');
+mkdirSync(SCR, { recursive: true });
+const tmp = () => mkdtempSync(join(SCR, 'r-'));
+const DRIVER = join(E.ROOT, 'test/fixtures/a25-8-sup-driver.mjs');
+const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');
+process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
+
+function drive(cfg) {
+  const f = join(cfg.runDir, '..', `cfg-${Math.random().toString(36).slice(2)}.json`);
+  writeFileSync(f, JSON.stringify(cfg));
+  const r = spawnSync(process.execPath, ['--import', BACKSTOP, DRIVER, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 120000 });
+  let out = null; try { out = JSON.parse(r.stdout); } catch { /* killed */ }
+  return { out, signal: r.signal, status: r.status, stderr: r.stderr };
+}
+function newRun(extra = {}) {
+  const d = tmp(); const runDir = join(d, 'run'); const bootFile = join(d, 'boot');
+  writeFileSync(bootFile, 'boot-1');
+  return { d, runDir, bootFile, reboot: (b) => writeFileSync(bootFile, b), ...extra };
+}
+const PLAN = { M: 3000, N: 2, S: 3, B: 32 };
+const final = (runDir, plan = E.a8Plan({ ...PLAN, extra: { fault_injection: true } })) => readFinalState({ plan, runDir, mirrorDir: `${runDir}/mirror`, key: E.KEY, binding: E.binding, fsync: () => {}, consumersFor: E.consumersFor, kTests: E.K });
+const snap = (st) => JSON.stringify(Object.fromEntries(Object.entries(st).map(([k, v]) => [k, v.accs ? { d: v.d, k: v.k, accs: v.accs.map((a) => Object.entries(a).filter(([, x]) => ArrayBuffer.isView(x)).map(([p, x]) => [p, Buffer.from(x.buffer, x.byteOffset, x.byteLength).toString('hex')])) } : { d: v.d, digest: v.digest, statistics: v.statistics }])));
+const events = (runDir) => readdirSync(join(runDir, 'run')).filter((f) => f.startsWith('EVENTS.s')).sort().flatMap((f) => readFileSync(join(runDir, 'run', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l.split('\t')[0])));
+
+let REF = null;
+function reference() {
+  if (REF) return REF;
+  const r = newRun(); const x = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(x.out?.status, 'complete', x.stderr);
+  REF = { r, st: null };
+  return REF;
+}
+
+test('A25-8 main path: uninterrupted run completes, EVENTS chain verifies, every part done at n_j', async () => {
+  const { r } = reference();
+  const ev = events(r.runDir);
+  assert.equal(ev.filter((o) => o.kind === 'part-done').length, 2);
+  assert.equal(ev.at(-1).kind, 'session-end'); assert.equal(ev.at(-1).reason, 'complete');
+  const mac = macFn(splitKey(E.KEY).K_mac);
+  const buf = readFileSync(join(r.runDir, 'run', 'EVENTS.s1'));
+  const v = verifyEvents(mac, buf, { run_id: 'a8t', plan_digest: E.a8Plan({ ...PLAN, extra: { fault_injection: true } }).plan_digest });
+  assert.ok(v.length >= 10);
+  const st = await final(r.runDir); REF.st = snap(st);
+  assert.equal(st['S01/0'].k, E.a8Plan(PLAN).streams[0].parts[0]);
+});
+
+test('A25-8 checkSeams: T-PM refuses a missing seam', () => {
+  assert.throws(() => checkSeams({ ...E.seams({ spawnPart: () => null }), wallMs: undefined }), /seam/);
+});
+
+// r8 §10 T-WAL-KILL: kill -9 at each offset, reboot (boot_id change), resume: final accumulators and payload SHA
+// byte-identical to the uninterrupted reference.
+for (const [point, n] of [['batch-start', 3], ['before-fill', 2], ['before-fsync', 4], ['after-fsync', 5], ['seg-final', 2], ['after-fsync', 1], ['seg-final', 5]]) {
+  test(`A25-8 T-WAL-KILL: kill -9 at ${point}#${n}, reboot, resume is byte-identical to the uninterrupted run`, async () => {
+    const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+    const r = newRun();
+    const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point, n } });
+    assert.equal(a.signal, 'SIGKILL', `the driver was not killed at ${point}#${n}: ${a.stderr}`);
+    r.reboot('boot-2');
+    const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+    assert.equal(b.out?.status, 'complete', b.stderr + JSON.stringify(b.out));
+    assert.equal(snap(await final(r.runDir)), ref.st);
+    const ev = events(r.runDir);
+    assert.ok(ev.some((o) => o.kind === 'resume' && o.session === 2));
+  });
+}
+
+test('A25-8 J1: kill -9 without a reboot and without an operator-stop line is FINDING + sticky HOLD', () => {
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', n: 3 } });
+  assert.equal(a.signal, 'SIGKILL');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'hold', JSON.stringify(b.out) + b.stderr);
+  const c = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(c.out?.status, 'hold'); assert.equal(c.out?.why, 'sticky-hold');
+  r.reboot('boot-9');
+  const d = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(d.out?.status, 'hold', 'a later reboot does not clear a sticky HOLD');
+});
+
+test('A25-8 checkpoint: a corrupt latest generation falls back to gen-1 + WAL replay (96), result byte-identical', async () => {
+  const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'seg-final', n: 4 } });
+  assert.equal(a.signal, 'SIGKILL');
+  for (const dir of ['run', 'mirror']) {
+    const cdir = join(r.runDir, dir, 'ckpt'); const files = readdirSync(cdir).filter((f) => f.startsWith('S01.p0.')).sort();
+    const last = files.at(-1); const buf = readFileSync(join(cdir, last)); buf[buf.length - 40] ^= 1; writeFileSync(join(cdir, last), buf);
+  }
+  r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'complete', b.stderr + JSON.stringify(b.out));
+  assert.ok(events(r.runDir).some((o) => o.kind === 'gen-fallback'));
+  assert.equal(snap(await final(r.runDir)), ref.st);
+});
+
+test('A25-8 checkpoint: both generations unusable is a HOLD, never restart-0', () => {
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'seg-final', n: 4 } });
+  assert.equal(a.signal, 'SIGKILL');
+  for (const dir of ['run', 'mirror']) { const cdir = join(r.runDir, dir, 'ckpt'); for (const f of readdirSync(cdir)) { const buf = readFileSync(join(cdir, f)); buf[buf.length - 40] ^= 1; writeFileSync(join(cdir, f), buf); } }
+  r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'hold', JSON.stringify(b.out) + b.stderr);
+  assert.ok(!events(r.runDir).some((o) => o.kind === 'spawn' && o.session === 2 && o.from_c === 0 && o.seg === 0 && o.part === 0));
+});
+
+test('A25-8 checkpoint: a binding change (97) is a binding halt', () => {
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'seg-final', n: 2 } });
+  assert.equal(a.signal, 'SIGKILL');
+  r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, binding: { ...E.binding, head: 'other' } });
+  assert.equal(b.out?.status, 'hold'); assert.match(b.out.why, /97/);
+});
+
+test('A25-8 J1 helper side: a helper death without a line (exit 3) is FINDING + HOLD; an integrity fault is HOLD', () => {
+  for (const fault of ['exit', 't-digest']) {
+    const r = newRun();
+    const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, faults: { 2: fault } });
+    assert.equal(a.out?.status, 'hold', `${fault}: ${JSON.stringify(a.out)} ${a.stderr}`);
+    assert.ok(events(r.runDir).some((o) => o.kind === 'finding' || o.kind === 'hold'));
+  }
+});
+
+test('A25-8 J1: an oom-kill counter increase is FINDING + HOLD', () => {
+  const r = newRun(); const oomFile = join(r.d, 'oom'); writeFileSync(oomFile, '1');
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, oomFile, faults: { 1: 'exit' } });
+  assert.equal(a.out?.status, 'hold');
+  assert.ok(events(r.runDir).some((o) => o.kind === 'finding' && /oom/.test(o.cause)));
+});
+
+test('A25-8 N6 operator stop of a helper: line, SIGTERM, discard, resume completes byte-identical', async () => {
+  const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+  const r = newRun();
+  const file = join(r.runDir, 'run', 'ctl', 'stop-1.json');
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, ctlAt: { point: 'after-fsync', n: 3, file, req: { target_role: 'helper', part: 'S01/0', reason: 'host-maintenance' } } });
+  assert.ok(['stopped', 'complete'].includes(a.out?.status), JSON.stringify(a.out) + a.stderr);
+  const ev = events(r.runDir);
+  assert.ok(ev.some((o) => o.kind === 'operator-stop'), 'operator-stop line written before the signal');
+  if (a.out.status === 'stopped') { const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN }); assert.equal(b.out?.status, 'complete', JSON.stringify(b.out) + b.stderr); }
+  assert.equal(snap(await final(r.runDir)), ref.st);
+});
+
+test('A25-8 N6 operator stop of the supervisor: ack line + exit 143, then resume on the same boot completes', async () => {
+  const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+  const r = newRun();
+  const file = join(r.runDir, 'run', 'ctl', 'stop-1.json');
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, ctlAt: { point: 'after-fsync', n: 2, file, req: { target_role: 'supervisor', reason: 'host-maintenance' } } });
+  assert.equal(a.status, 143, `${a.status} ${a.signal} ${a.stderr}`);
+  assert.ok(events(r.runDir).some((o) => o.kind === 'operator-stop-ack'));
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'complete', JSON.stringify(b.out) + b.stderr);
+  assert.equal(snap(await final(r.runDir)), ref.st);
+});
+
+test('A25-8 N6: a SIGTERM to the supervisor without an operator-stop line dies by the signal and resume HOLDs', () => {
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', n: 2, signal: 'SIGTERM' } });
+  assert.equal(a.signal, 'SIGTERM');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'hold');
+});
+
+test('A25-8 T-FSYNC-ERR: an fsync EIO is a HOLD with no ingest of that batch', async () => {
+  const d = tmp(); const plan = E.a8Plan(PLAN); let n = 0;
+  const fsync = (fd) => { n += 1; if (n === 40) { const e = new Error('EIO'); e.code = 'EIO'; throw e; } };
+  const r = await runSession({ plan, runDir: join(d, 'run'), mirrorDir: join(d, 'run', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding, tickMs: 20,
+    seams: E.seams({ fsync, spawnPart: E.fakeSpawnPart(plan.run_id) }) });
+  assert.equal(r.status, 'hold', JSON.stringify(r));
+});
+
+test('A25-8 T-RES: a second session while the first holds the lock is refused', async () => {
+  const d = tmp(); const plan = E.a8Plan(PLAN);
+  const mk = () => runSession({ plan, runDir: join(d, 'run'), mirrorDir: join(d, 'run', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding, tickMs: 20,
+    seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) });
+  const [a, b] = await Promise.all([mk(), mk()]);
+  const st = [a.status, b.status].sort();
+  assert.deepEqual(st, ['complete', 'refused']);
+});
+
+test('A25-8 T-PM: the supervisor reads no env, argv, global, clock or /proc directly', () => {
+  const src = readFileSync(join(E.ROOT, 'verification/harness/a25-8-supervisor.mjs'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  for (const bad of ['seams-prod', 'process.env', 'process.argv', 'Date.now', 'hrtime', 'performance.now', '/proc/', 'globalThis']) assert.ok(!src.includes(bad), bad);
+});
+
+test('A25-8 splitSegments: segments are multiples of L and sum to n_j', () => {
+  const s = splitSegments(1000, 10, 3); assert.equal(s.reduce((a, b) => a + b, 0), 1000); assert.ok(s.every((g) => g % 10 === 0));
+});
+
+// Kill mutants (r8 §10, M-A8-93/106 class): a resume that skips the WAL replay, or redraws journaled outcomes
+// instead of continuing after them, must not pass the T-WAL-KILL check.
+const SUP_SRC = readFileSync(join(E.ROOT, 'verification/harness/a25-8-supervisor.mjs'), 'utf8');
+const HARNESS_URL = new URL('../verification/harness/', import.meta.url).href;
+const MUTANTS = [
+  { id: 'M-B-replay-skip', from: 'p.ingest(vals, bytes); p.replayed += 1;', to: 'p.replayed += 1;' },
+  { id: 'M-B-redraw', from: "const c = p.inflight && p.inflight.seg === seg ? p.inflight.journaled : 0;", to: 'const c = 0;' },
+  { id: 'M-B-no-gen-fallback', from: "emit({ kind: 'gen-fallback'", to: "throw new CkptError(96, 'mutant'); emit({ kind: 'gen-fallback'" },
+];
+for (const m of MUTANTS) {
+  test(`A25-8 kill mutant ${m.id} is killed by the resume checks`, async () => {
+    assert.equal(SUP_SRC.split(m.from).length, 2, `${m.id}: mutation site not unique`);
+    const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+    const r = newRun();
+    const mp = join(r.d, 'sup-mutant.mjs');
+    writeFileSync(mp, SUP_SRC.replace(m.from, m.to).replace(/from '\.\//g, `from '${HARNESS_URL}`));
+    const kill = m.id === 'M-B-no-gen-fallback' ? { point: 'seg-final', n: 4 } : { point: 'after-fsync', n: 5 };
+    const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill, supPath: mp });
+    assert.equal(a.signal, 'SIGKILL', a.stderr);
+    if (m.id === 'M-B-no-gen-fallback') for (const dir of ['run', 'mirror']) { const cdir = join(r.runDir, dir, 'ckpt'); const last = readdirSync(cdir).filter((f) => f.startsWith('S01.p0.')).sort().at(-1); const buf = readFileSync(join(cdir, last)); buf[buf.length - 40] ^= 1; writeFileSync(join(cdir, last), buf); }
+    r.reboot('boot-2');
+    const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, supPath: mp });
+    let survived = b.out?.status === 'complete';
+    if (survived) { try { survived = snap(await final(r.runDir)) === ref.st; } catch { survived = false; } }
+    assert.equal(survived, false, `${m.id} survived`);
+  });
+}
+
+test('A25-8 T-PATH: an injection hook under a fault_injection:false plan is refused; a changed plan key changes plan_digest', async () => {
+  const d = tmp(); const plan = E.a8Plan(PLAN);
+  await assert.rejects(() => runSession({ plan, runDir: join(d, 'run'), mirrorDir: join(d, 'run', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding,
+    seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id), hook: () => {} }) }), /T-PATH/);
+  await assert.rejects(() => runSession({ plan: { ...plan, workers: 3 }, runDir: join(d, 'run2'), mirrorDir: join(d, 'run2', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding,
+    seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }), /plan_digest-mismatch/);
+});

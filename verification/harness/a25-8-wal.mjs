@@ -53,8 +53,11 @@ export function encodeRecord(mac, prevTag, h, bytes) {
 // Verify one segment's WAL file from genesis (r8 §7 steps 1–2). expect = { run_id, part, seg, B, outcome_bytes,
 // seg_outcomes (n for this segment), genesis }. Only the final record may be torn (shorter than declared); a complete
 // record with a bad MAC anywhere, or any other defect, is 99. Returns { records: [{hdr, bytes, tag}], head, torn }.
+// A25-8 build: expect.start_batch / expect.start_idx (default 0) let a continuation file (one WAL file per session,
+// e1 E4: a file is never appended after a torn tail) continue the segment's numbering after the earlier files.
 export function verifyChain(mac, buf, expect) {
-  const out = []; let o = 0; let prev = expect.genesis; let next = 0; let torn = false;
+  const b0 = expect.start_batch ?? 0;
+  const out = []; let o = 0; let prev = expect.genesis; let next = expect.start_idx ?? 0; let torn = false;
   while (o < buf.length) {
     const rest = buf.length - o;
     if (rest < HDR_BYTES) { torn = true; break; }
@@ -65,7 +68,7 @@ export function verifyChain(mac, buf, expect) {
     const tag = buf.subarray(o + HDR_BYTES + h.byte_len, o + full);
     if (!recordTag(mac, prev, hb, bytes).equals(tag)) fail('mac'); // M-A8-92 anchor: never a torn tail
     if (!h.run_id.equals(expect.run_id) || h.part !== expect.part || h.seg !== expect.seg) fail('splice'); // M-A8-103
-    if (h.batch !== out.length) fail('order'); // gap, duplicate or reorder (M-A8-89, M-A8-90)
+    if (h.batch !== b0 + out.length) fail('order'); // gap, duplicate or reorder (M-A8-89, M-A8-90)
     if (h.first_outcome_idx !== next) fail('offset');
     const lastCount = expect.seg_outcomes % expect.B || expect.B;
     const isLast = next + h.count === expect.seg_outcomes;
@@ -75,7 +78,7 @@ export function verifyChain(mac, buf, expect) {
     out.push({ hdr: h, bytes: Buffer.from(bytes), tag: Buffer.from(tag) });
     prev = Buffer.from(tag); next += h.count; o += full;
   }
-  return { records: out, head: { batch: out.length - 1, tag: prev, journaled: next }, torn };
+  return { records: out, head: { batch: b0 + out.length - 1, tag: prev, journaled: next }, torn };
 }
 
 // r8 §7 step 3 (W4): the WAL head must be at or beyond the last MACed hb head and the checkpoint coverage.
