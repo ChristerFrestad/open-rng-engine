@@ -135,3 +135,57 @@ test('OBS-2: derived keys are zeroed when runSession and readFinalState end', as
   assert.match(src, /catch \(e\) \{ zeroKeys\(keys\); throw e; \}/);
   await assert.rejects(async () => SUP.readFinalState({ plan, runDir: join(d, 'none'), mirrorDir: join(d, 'none', 'm'), key, binding: E.binding, fsync: () => {}, consumersFor: E.consumersFor, kTests: E.K }));
 });
+
+// ---------------- M-C (CoS 23:35): finalize on every resume, thrown finalize = HOLD, idempotent composition ----------------
+function mcRun(tag) {
+  const d = mkdtempSync(join(SCR, `mc-${tag}-`)); const runDir = join(d, 'rd'); const mirrorDir = join(d, 'mirror');
+  const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 }); const planPath = join(d, 'plan.json'); writeFileSync(planPath, JSON.stringify(plan));
+  const st = { noFinalize: false, grants: 0 };
+  const deps = {
+    withGrant: async (fn) => { st.grants += 1; return fn({ open: true, n: st.grants }); },
+    drawKey: (g) => Buffer.from(evidenceRunKey(g, { env: {}, ev: { token: (x) => `tok-mc-${tag}-${x.n}` } })),
+    writeKey: writeKeyFile, readKey: readKeyFile, destroyKey: destroyKeyFile,
+    grantView: () => E.grantView(), runSession: async (o) => SUP.runSession({ ...o, ...(st.noFinalize ? { finalize: undefined } : {}), tickMs: 20 }),
+    readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
+    bind: () => ({ binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }),
+  };
+  const ev = () => readdirSync(join(runDir, 'run')).filter((f) => f.startsWith('EVENTS.s')).sort().flatMap((f) => readFileSync(join(runDir, 'run', f), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l.split('\t')[0]));
+  return { d, runDir, mirrorDir, plan, planPath, st, deps, ev, kp: keyPath(runDir, plan.run_id), comp: join(runDir, 'run', 'composition.json') };
+}
+test('M-C: crash after complete (no finalize in that invocation) -> the next resume finalizes once', async () => {
+  const r = mcRun('crash'); r.st.noFinalize = true;
+  const a = await startOrResume({ cmd: 'start', runDir: r.runDir, mirrorDir: r.mirrorDir, plan: r.planPath }, r.deps);
+  assert.equal(a.status, 'complete'); assert.equal(a.finalized, false); assert.ok(existsSync(r.kp)); assert.equal(r.ev().filter((o) => o.kind === 'key-destroyed').length, 0);
+  r.st.noFinalize = false;
+  const b = await startOrResume({ cmd: 'resume', runDir: r.runDir }, r.deps);
+  assert.equal(b.finalized, true, JSON.stringify(b)); assert.equal(existsSync(r.kp), false);
+  const kd = r.ev().filter((o) => o.kind === 'key-destroyed'); assert.equal(kd.length, 1); assert.equal(kd[0].composition_sha256, b.composition_sha256);
+  assert.ok(!r.ev().some((o) => o.kind === 'sup-exit'));
+});
+test('M-C: hard-linked key file -> HOLD finalize-failed (not sup-exit), key kept; after the link is removed the resume finalizes', async () => {
+  const fs = await import('node:fs');
+  const r = mcRun('link'); r.st.noFinalize = true;
+  assert.equal((await startOrResume({ cmd: 'start', runDir: r.runDir, mirrorDir: r.mirrorDir, plan: r.planPath }, r.deps)).status, 'complete');
+  r.st.noFinalize = false; fs.linkSync(r.kp, join(r.d, 'extra-link'));
+  const b = await startOrResume({ cmd: 'resume', runDir: r.runDir }, r.deps);
+  assert.equal(b.status, 'hold'); assert.equal(b.why, 'finalize-failed');
+  const f = r.ev().filter((o) => o.kind === 'finding' && o.cause === 'finalize-failed'); assert.equal(f.length, 1); assert.match(f[0].why, /2 hard links/);
+  assert.ok(!r.ev().some((o) => o.kind === 'sup-exit' || o.kind === 'key-destroyed')); assert.ok(existsSync(r.kp));
+  const comp1 = fs.readFileSync(r.comp);
+  fs.unlinkSync(join(r.d, 'extra-link'));
+  const c = await startOrResume({ cmd: 'resume', runDir: r.runDir }, r.deps);
+  assert.equal(c.finalized, true, JSON.stringify(c)); assert.equal(existsSync(r.kp), false);
+  assert.deepEqual(fs.readFileSync(r.comp), comp1, 'existing composition reused byte-identically');
+  assert.equal(r.ev().filter((o) => o.kind === 'key-destroyed').length, 1);
+});
+test('M-C: a composition.json that differs from the recomputed one is a HOLD, never overwritten, key kept', async () => {
+  const fs = await import('node:fs');
+  const r = mcRun('comp'); r.st.noFinalize = true;
+  assert.equal((await startOrResume({ cmd: 'start', runDir: r.runDir, mirrorDir: r.mirrorDir, plan: r.planPath }, r.deps)).status, 'complete');
+  fs.writeFileSync(r.comp, '{"forged":1}'); r.st.noFinalize = false;
+  const b = await startOrResume({ cmd: 'resume', runDir: r.runDir }, r.deps);
+  assert.equal(b.status, 'hold'); assert.equal(b.why, 'finalize-failed');
+  assert.match(r.ev().find((o) => o.kind === 'finding' && o.cause === 'finalize-failed').why, /differs/);
+  assert.equal(fs.readFileSync(r.comp, 'utf8'), '{"forged":1}'); assert.ok(existsSync(r.kp));
+  assert.ok(!readdirSync(join(r.runDir, 'run')).some((f) => f.includes('composition.json.tmp')), 'no temp file left');
+});

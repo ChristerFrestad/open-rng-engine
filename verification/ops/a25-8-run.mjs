@@ -7,9 +7,9 @@
 //   stop:   writes ctl/stop-<n>.json {target_role, reason, part}; the supervisor writes the MACed operator-stop line,
 //           then signals (N2/N6). reason must be one of STOP_REASONS.
 //   lift:   writes ctl/lift-<n>.json {ruling_path, ruling_sha256, clock_gap_seqs}; the supervisor checks F3.
-import { readFileSync, writeFileSync, renameSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, readdirSync, mkdirSync, openSync, writeSync, fsyncSync, closeSync, linkSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STOP_REASONS } from '../harness/a25-8-stop-decision.mjs';
 import { eventsView } from './a25-8-resume-watchdog.mjs';
@@ -105,19 +105,23 @@ export async function startOrResume(o, deps = null) {
       let ctxRef = null;
       const onTerm = () => { const code = ctxRef ? d.supervisorSigterm(ctxRef) : null; if (code !== null) process.exit(code); };
       process.on('SIGTERM', onTerm);
+      // K1/K2 + M-C (CoS 23:35): finalize is passed on EVERY session, so a run that completed (or whose finalize failed)
+      // is finalized by the next resume. The composition write is idempotent: an existing composition.json must be
+      // byte-identical to the recomputed one (else the finalize throws: HOLD finalize-failed); a new one is written to a
+      // temp file, fsynced and linked into place (never overwritten).
+      const finalize = async () => {
+        const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
+        const comp = Buffer.from(JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }])) }));
+        writeCompositionOnce(join(o.runDir, 'run', 'composition.json'), comp);
+        return { key_destroyed: d.destroyKey(o.runDir, plan.run_id), composition_sha256: createHash('sha256').update(comp).digest('hex') };
+      };
       let r;
-      try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, onCtx: (c) => { ctxRef = c; } }); }
+      try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize, onCtx: (c) => { ctxRef = c; } }); }
       finally { process.removeListener('SIGTERM', onTerm); }
+      if (r.status === 'finalized') return { status: 'complete', session: r.session, finalized: true, key_destroyed: true, composition_sha256: r.composition_sha256 };
       if (r.status === 'complete') {
-        // K1/K2: a finalize session composes, verifies, destroys the key file and writes the MACed key-destroyed line.
-        const finalize = async () => {
-          const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
-          const comp = Buffer.from(JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }])) }));
-          writeFileSync(join(o.runDir, 'run', 'composition.json'), comp, { flag: 'wx', mode: 0o600 });
-          return { key_destroyed: d.destroyKey(o.runDir, plan.run_id), composition_sha256: createHash('sha256').update(comp).digest('hex') };
-        };
         const f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize });
-        return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null };
+        return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null, ...(f.status === 'finalized' ? {} : { why: f.why ?? null }) };
       }
       return { status: r.status, why: r.why ?? null, session: r.session ?? null };
     } finally { key.fill(0); }
@@ -131,4 +135,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   else if (o.cmd === 'stop') out({ request: requestStop(o) });
   else if (o.cmd === 'lift') out({ request: requestLift(o) });
   else startOrResume(o).then(out, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
+}
+
+// M-C: write once, or verify byte-identity of the existing file (a different file is refused, never overwritten).
+export function writeCompositionOnce(path, bytes) {
+  if (existsSync(path)) {
+    if (!Buffer.from(readFileSync(path)).equals(bytes)) throw new Error('composition.json differs from the recomputed composition');
+    return 'existing';
+  }
+  const tmp = `${path}.tmp.${process.pid}`;
+  const fd = openSync(tmp, 'wx', 0o600);
+  try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+  try { linkSync(tmp, path); } finally { unlinkSync(tmp); }
+  const dfd = openSync(dirname(path), 'r'); try { fsyncSync(dfd); } finally { closeSync(dfd); }
+  return 'written';
 }

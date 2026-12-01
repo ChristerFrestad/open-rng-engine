@@ -243,8 +243,11 @@ async function sessionBody(cx) {
     // K-b file; then the MACed key-destroyed line is written (the key is still in memory to MAC it) and the session ends.
     if (ls.complete && typeof cx.finalize === 'function' && !ls.keyDestroyed) {
       emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), oom_kill_count: oomCount(seams), cause: 'finalize', t_wall_ms: seams.wallMs() });
-      const f = await cx.finalize();
-      if (!f || f.key_destroyed !== true || typeof f.composition_sha256 !== 'string') { holdRun(ctx, 'finalize-failed', {}); emit({ kind: 'session-end', reason: 'hold' }); return { status: 'hold', why: 'finalize-failed', session }; }
+      // M-C (CoS 23:35): a thrown finalize is a HOLD finalize-failed with its cause (never a sup-exit); the finalize
+      // branch runs before the sticky-hold check, so every later resume retries it once the operator fixed the cause.
+      let f = null, why = null;
+      try { f = await cx.finalize(); } catch (e) { why = String(e && e.message || e).slice(0, 200); }
+      if (!f || f.key_destroyed !== true || typeof f.composition_sha256 !== 'string') { holdRun(ctx, 'finalize-failed', why ? { why } : {}); emit({ kind: 'session-end', reason: 'hold' }); return { status: 'hold', why: 'finalize-failed', session }; }
       emit({ kind: 'key-destroyed', key_commit: cx.kc, composition_sha256: f.composition_sha256, t_wall_ms: seams.wallMs() });
       emit({ kind: 'session-end', reason: 'finalized' });
       return { status: 'finalized', session, composition_sha256: f.composition_sha256 };
