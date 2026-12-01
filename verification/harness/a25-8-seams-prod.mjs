@@ -43,6 +43,11 @@ export function oomKillCounter(path = ownMemoryEventsPath()) {
   const base = read();
   return () => { const now = read(); return base === null || now === null ? null : now - base; };
 }
-export function prodSeams({ spawnPart, oomKillDelta }) {
-  return Object.freeze({ readBootId, readBtime, monoNs, wallMs, fsync, spawnPart, oomKillDelta, rss, heap });
+// M-B: the absolute count of the own cgroup (null if unknown), recorded on every session and hb line.
+export function oomKillCount(path = ownMemoryEventsPath()) {
+  if (path === null) return null;
+  try { const m = /^oom_kill (\d+)$/m.exec(readFileSync(path, 'utf8')); return m ? Number(m[1]) : null; } catch { return null; }
+}
+export function prodSeams({ spawnPart, oomKillDelta, oomKillCount: count = () => oomKillCount() }) {
+  return Object.freeze({ readBootId, readBtime, monoNs, wallMs, fsync, spawnPart, oomKillDelta, oomKillCount: count, rss, heap });
 }

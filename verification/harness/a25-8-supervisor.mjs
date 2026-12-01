@@ -27,7 +27,7 @@ import { FrameReader, FRAME, codecFor } from './stream-frames.mjs';
 import { outcomeShapeError } from './collector.mjs';
 import { expectedWalks } from './run-plan.mjs';
 
-export const SEAM_FNS = Object.freeze(['readBootId', 'readBtime', 'monoNs', 'wallMs', 'fsync', 'spawnPart', 'oomKillDelta', 'rss', 'heap']);
+export const SEAM_FNS = Object.freeze(['readBootId', 'readBtime', 'monoNs', 'wallMs', 'fsync', 'spawnPart', 'oomKillDelta', 'oomKillCount', 'rss', 'heap']);
 export const HOOK_POINTS = Object.freeze(['batch-start', 'before-fill', 'before-fsync', 'after-fsync', 'hb', 'seg-final', 'stop']);
 // e5.4 constants (pinned, in plan_digest) and the r5 G3 hb interval (M-A8-66: 600 s is a mutant).
 export const TIMING = Object.freeze({ tick_s: 5, watch_w_s: 300, gap_g_s: 600, slack_s: 30, back_s: 1, hb_interval_s: 60 });
@@ -148,7 +148,7 @@ export function logState(lines) {
   let cur = null;
   for (const o of lines) {
     switch (o.kind) {
-      case 'session': case 'resume': cur = { session: o.session, pid: o.pid, boot_id: o.boot_id, ended: null, inflight: new Set(), lastLine: o, lastWallMs: null }; st.sessions.push(cur); st.replayOpen = false; break;
+      case 'session': case 'resume': cur = { session: o.session, pid: o.pid, boot_id: o.boot_id, ended: null, inflight: new Set(), lastLine: o, lastWallMs: null, oomFirst: isCount(o.oom_kill_count) ? o.oom_kill_count : null, oomLast: null }; st.sessions.push(cur); st.replayOpen = false; break;
       case 'session-end': if (cur) cur.ended = o.reason; if (o.reason === 'complete') st.complete = true; break;
       case 'spawn': st.spawns.set(partKey(o.stream, o.part), o); cur?.inflight.add(partKey(o.stream, o.part)); break;
       case 'commit': st.commits.set(partKey(o.stream, o.part), o); st.commitLines.push(o); break;
@@ -169,7 +169,7 @@ export function logState(lines) {
       case 'replay-end': st.replayOpen = false; break;
       default: break;
     }
-    if (cur) { cur.lastLine = o; if (typeof o.t_wall_ms === 'number') cur.lastWallMs = o.t_wall_ms; }
+    if (cur) { cur.lastLine = o; if (typeof o.t_wall_ms === 'number') cur.lastWallMs = o.t_wall_ms; if (o.kind === 'session' || o.kind === 'resume' || o.kind === 'hb') cur.oomLast = isCount(o.oom_kill_count) ? o.oom_kill_count : null; }
   }
   return st;
 }
@@ -237,7 +237,7 @@ async function sessionBody(cx) {
     // K1/K2 (round 3): a complete run is finalized once: cx.finalize() composes, runs the final verify and unlinks the
     // K-b file; then the MACed key-destroyed line is written (the key is still in memory to MAC it) and the session ends.
     if (ls.complete && typeof cx.finalize === 'function' && !ls.keyDestroyed) {
-      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: 'finalize', t_wall_ms: seams.wallMs() });
+      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), oom_kill_count: oomCount(seams), cause: 'finalize', t_wall_ms: seams.wallMs() });
       const f = await cx.finalize();
       if (!f || f.key_destroyed !== true || typeof f.composition_sha256 !== 'string') { holdRun(ctx, 'finalize-failed', {}); emit({ kind: 'session-end', reason: 'hold' }); return { status: 'hold', why: 'finalize-failed', session }; }
       emit({ kind: 'key-destroyed', key_commit: cx.kc, composition_sha256: f.composition_sha256, t_wall_ms: seams.wallMs() });
@@ -254,16 +254,16 @@ async function sessionBody(cx) {
     if (prev && prev.ended === null) {
       const r = classifyPrevious(ctx, prev, inflight);
       if (r.verdict === 'HOLD') {
-        emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: 'resume-refused', t_wall_ms: seams.wallMs() });
+        emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), oom_kill_count: oomCount(seams), cause: 'resume-refused', t_wall_ms: seams.wallMs() });
         holdRun(ctx, r.reason, { prev_session: prev.session });
         return { status: 'hold', why: r.reason, session };
       }
       cause = r.reason;
-      emit({ kind: 'resume', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause, prev_session: prev.session, t_wall_ms: seams.wallMs() });
+      emit({ kind: 'resume', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), oom_kill_count: oomCount(seams), cause, prev_session: prev.session, t_wall_ms: seams.wallMs() });
       if (r.consume) emit({ kind: 'consumed', ref: r.consume });
       for (const k of inflight) { const [sid, j] = splitKey2(k); const sp = ls.spawns.get(k); emit({ kind: 'discard', stream: sid, part: j, seg: sp ? sp.seg : null, cause, unseen: 'bound', boot_ids: [prev.boot_id, boot_now] }); ctx.discards.set(sid, (ctx.discards.get(sid) ?? 0) + 1); }
     } else {
-      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: prev ? 'continue' : 'start', t_wall_ms: seams.wallMs() });
+      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), oom_kill_count: oomCount(seams), cause: prev ? 'continue' : 'start', t_wall_ms: seams.wallMs() });
     }
     // Lift requests waiting in ctl/ are honoured before any part starts (P7).
     processLifts(ctx);
@@ -297,6 +297,21 @@ async function sessionBody(cx) {
 }
 const splitKey2 = (k) => { const i = k.lastIndexOf('/'); return [k.slice(0, i), Number(k.slice(i + 1))]; };
 
+// M-B (CoS 21:55): the previous supervisor's death never gets oom_kill 0 by default. Every session/resume/hb line
+// records the cgroup's absolute oom_kill count (null if unknown). Same boot: window = count now - count at the
+// previous session's start. Boot change: the counter restarted, so the window is the recorded one (last - first
+// line of the previous session); the gap from its last line to the reboot is the named residual (B-26). Any
+// unknown, missing or decreasing count gives null, which stopDecision HOLDs (oom-kill-increase).
+const isCount = (x) => Number.isSafeInteger(x) && x >= 0;
+function oomCount(seams) { try { const v = seams.oomKillCount(); return isCount(v) ? v : null; } catch { return null; } }
+export function prevOomWindow(ctx, prev, boot_now) {
+  const a = prev.oomFirst, b = prev.oomLast;
+  if (!isCount(a) || !isCount(b) || b < a) return null;
+  if (prev.boot_id !== boot_now) return b - a;
+  const now = oomCount(ctx.seams);
+  return now !== null && now >= b ? now - a : null;
+}
+
 function classifyPrevious(ctx, prev, inflight) {
   const { ls, boot_now, plan } = ctx;
   if (ls.replayOpen) return { verdict: 'HOLD', reason: 're-death-during-replay' };
@@ -316,7 +331,7 @@ function classifyPrevious(ctx, prev, inflight) {
       boot_id_prev: prev.boot_id, boot_id_now: boot_now, during_replay: false,
       cap_counters: { discarded_segments_after: (sid ? ctx.discards.get(sid) ?? 0 : 0) + 1, reboots_part_after: (k ? ls.reboots.get(k) ?? 0 : 0) + (prev.boot_id !== boot_now ? 1 : 0) },
       death: { role: 'supervisor', pid: prev.pid, session_idx: prev.session, signal: null, exit_code: ack ? SIGTERM_HANDLED_EXIT : null, t_death_mono_ns: ack ? BigInt(ack.t_mono_ns) : 0n,
-        boot_id: ack ? ack.boot_id : prev.lastLine.boot_id, supexit_or_exception_line: ls.supExit, oom_kill_delta_window: 0, sigterm_ack: ack !== null },
+        boot_id: ack ? ack.boot_id : prev.lastLine.boot_id, supexit_or_exception_line: ls.supExit, oom_kill_delta_window: prevOomWindow(ctx, prev, boot_now), sigterm_ack: ack !== null },
       stop: stopLine ? { ref: stopLine.ref, target_role: stopLine.target_role, target_pid: stopLine.target_pid, session_idx: stopLine.session_idx, reason: stopLine.reason,
         t_line_mono_ns: BigInt(stopLine.t_line_mono_ns), boot_id: stopLine.boot_id, consumed: ls.consumed.has(stopLine.ref), mac_ok: true } : null,
     };
@@ -623,7 +638,7 @@ function writeHb(ctx, m) {
     parts.push({ part: p.key, helper_live: !!l, seg: p.segsDone, k: p.k, gen: p.gen, wal: l && l.wal && l.wal.batch > 0 ? { seg: l.seg, batch: l.wal.batch - 1, tag: l.wal.prevTag.toString('hex') } : null });
   }
   const r = ctx.seams.rss();
-  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), t_wall_ms: ctx.seams.wallMs(), parts, ...hbGuardFields(true, r.vmhwm_kb) });
+  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), t_wall_ms: ctx.seams.wallMs(), oom_kill_count: oomCount(ctx.seams), parts, ...hbGuardFields(true, r.vmhwm_kb) });
   ctx.hook('hb', { parts: parts.length });
 }
 
