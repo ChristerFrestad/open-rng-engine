@@ -11,7 +11,9 @@ export const KINDS = Object.freeze(['hb', 'commit', 'finding', 'hold', 'hold-con
   // line, the IMPL-NOTES N6 ack line, the S-2 discard line, replay bracketing, spawn records (e1 E5), part-done and T-K
   // samples (r8 §10).
   'session', 'session-end', 'spawn', 'part-done', 'discard', 'wal-delete', 'wal-torn-tail', 'gen-fallback', 'replay-start',
-  'replay-end', 'operator-stop-ack', 'events-tail-dropped', 'tk-sample']);
+  'replay-end', 'operator-stop-ack', 'events-tail-dropped', 'tk-sample',
+  // round 3 (r2 D1 K1/K2): the signed record that the K-b key file was destroyed after composition and the final verify.
+  'key-destroyed']);
 const DOM = Buffer.from('A25-8 events v1', 'latin1');
 const DOM_GEN = Buffer.from('A25-8 events v1 genesis', 'latin1');
 export class EventsError extends Error { constructor(why) { super(`EVENTS ${why}`); this.why = why; } }

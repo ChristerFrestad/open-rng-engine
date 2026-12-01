@@ -74,8 +74,22 @@ test('O-2 production binding: start draws once, resume reads the file, complete 
   assert.equal(b.status, 'complete', JSON.stringify(b)); assert.equal(draws, 1, 'resume never draws'); assert.equal(b.key_destroyed, true);
   assert.equal(existsSync(keyPath(runDir, plan.run_id)), false);
   assert.ok(existsSync(join(runDir, 'run', 'composition.json')));
+  const kd = readdirSync(join(runDir, 'run')).filter((f) => f.startsWith('EVENTS.s')).flatMap((f) => readFileSync(join(runDir, 'run', f), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l.split('\t')[0])).filter((o) => o.kind === 'key-destroyed');
+  assert.equal(kd.length, 1, 'one MACed key-destroyed line'); assert.equal(kd[0].composition_sha256, b.composition_sha256);
+  const again = await SUP.runSession({ plan, runDir, mirrorDir, key: drawn, grant: E.grantView(), binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, tickMs: 20, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }), finalize: async () => { throw new Error('finalize twice'); } });
+  assert.equal(again.status, 'refused', 'finalized once; later sessions are refused');
   const k = splitKey(drawn, plan.run_id); const needles = [drawn, k.K_mac, k.K_enc, k.K_nonce].flatMap((x) => [x.toString('hex'), x.toString('base64')]);
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
   for (const f of [...walk(runDir), ...walk(mirrorDir)]) { const t = readFileSync(f); for (const n of needles) assert.ok(!t.includes(n) && !t.toString('latin1').includes(n), `T-L K4: key material in ${f}`); }
   await assert.rejects(() => startOrResume({ cmd: 'start', runDir: join(d, 'x'), mirrorDir: join(d, 'x', 'm'), plan: planPath }, deps), /outside --run-dir/);
+});
+
+test('K1/K2: a failed finalize (key not destroyed) is a HOLD, never a key-destroyed line', async () => {
+  const d = mkdtempSync(join(SCR, 'f-')); const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 });
+  const o = { plan, runDir: join(d, 'rd'), mirrorDir: join(d, 'm'), key: E.KEY, grant: E.grantView(), binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, tickMs: 20, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) };
+  assert.equal((await SUP.runSession(o)).status, 'complete');
+  const f = await SUP.runSession({ ...o, finalize: async () => ({ key_destroyed: false, composition_sha256: 'x' }) });
+  assert.equal(f.status, 'hold');
+  const ev = readdirSync(join(o.runDir, 'run')).filter((x) => x.startsWith('EVENTS.s')).flatMap((x) => readFileSync(join(o.runDir, 'run', x), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l.split('\t')[0]));
+  assert.ok(!ev.some((x) => x.kind === 'key-destroyed')); assert.ok(ev.some((x) => x.kind === 'finding' && x.cause === 'finalize-failed'));
 });

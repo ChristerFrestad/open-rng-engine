@@ -156,6 +156,7 @@ export function logState(lines) {
       case 'finding': st.findings.push(o); break;
       case 'hold': st.holds.push(o); break;
       case 'sup-exit': st.supExit = true; break;
+      case 'key-destroyed': st.keyDestroyed = true; break;
       case 'hold-for-review': st.hfr = { seqs: [...(st.hfr?.seqs ?? []), ...o.clock_gap_seqs] }; break;
       case 'hold-for-review-lift': st.hfr = null; st.lifts.push(o); break;
       case 'clock-gap': st.gapSeqs.push(o.seq); for (const k of o.parts) st.c3.set(k, (st.c3.get(k) ?? 0) + 1); break;
@@ -233,6 +234,16 @@ async function sessionBody(cx) {
   const closeAll = () => { try { evLocal.close(); evMirror.close(); } catch { /* closing */ } jr.close?.(); };
   try {
     if (log.dropped) emit({ kind: 'events-tail-dropped', count: log.dropped });
+    // K1/K2 (round 3): a complete run is finalized once: cx.finalize() composes, runs the final verify and unlinks the
+    // K-b file; then the MACed key-destroyed line is written (the key is still in memory to MAC it) and the session ends.
+    if (ls.complete && typeof cx.finalize === 'function' && !ls.keyDestroyed) {
+      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: 'finalize', t_wall_ms: seams.wallMs() });
+      const f = await cx.finalize();
+      if (!f || f.key_destroyed !== true || typeof f.composition_sha256 !== 'string') { holdRun(ctx, 'finalize-failed', {}); emit({ kind: 'session-end', reason: 'hold' }); return { status: 'hold', why: 'finalize-failed', session }; }
+      emit({ kind: 'key-destroyed', key_commit: cx.kc, composition_sha256: f.composition_sha256, t_wall_ms: seams.wallMs() });
+      emit({ kind: 'session-end', reason: 'finalized' });
+      return { status: 'finalized', session, composition_sha256: f.composition_sha256 };
+    }
     if (ls.complete) { emit({ kind: 'refused', why: 'run-complete' }); return { status: 'refused', why: 'complete', session }; }
     // T-RES: resume during HOLD (or after a sup-exit, a 97 halt or a FINDING) starts nothing.
     if (ls.holds.length || ls.findings.length || ls.supExit) { emit({ kind: 'refused', why: 'hold', session }); return { status: 'hold', why: 'sticky-hold', session }; }

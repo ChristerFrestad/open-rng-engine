@@ -109,12 +109,15 @@ export async function startOrResume(o, deps = null) {
       try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, onCtx: (c) => { ctxRef = c; } }); }
       finally { process.removeListener('SIGTERM', onTerm); }
       if (r.status === 'complete') {
-        const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
-        const comp = Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }]));
-        writeFileSync(join(o.runDir, 'run', 'composition.json'), JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: comp }), { flag: 'wx', mode: 0o600 });
-        const gone = d.destroyKey(o.runDir, plan.run_id);
-        writeFileSync(join(o.runDir, 'run', 'key-destroyed.json'), JSON.stringify({ run_id: plan.run_id, key_destroyed: gone }), { mode: 0o600 });
-        return { status: r.status, session: r.session, key_destroyed: gone };
+        // K1/K2: a finalize session composes, verifies, destroys the key file and writes the MACed key-destroyed line.
+        const finalize = async () => {
+          const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
+          const comp = Buffer.from(JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }])) }));
+          writeFileSync(join(o.runDir, 'run', 'composition.json'), comp, { flag: 'wx', mode: 0o600 });
+          return { key_destroyed: d.destroyKey(o.runDir, plan.run_id), composition_sha256: createHash('sha256').update(comp).digest('hex') };
+        };
+        const f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize });
+        return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null };
       }
       return { status: r.status, why: r.why ?? null, session: r.session ?? null };
     } finally { key.fill(0); }
