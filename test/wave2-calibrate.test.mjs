@@ -1,0 +1,40 @@
+// Wave 2 calibration plan (CoS 22:32, W2-C1): the script is written but NOT run; it refuses without a PASS control
+// result and outside nice 19, and stops at 10 core-hours. These tests import it (its main body is not executed).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { ENTRIES, mCal, M_CAL, M_CAL_641, STREAM_BASE, replicate, refSource } from '../verification/calibration/wave2-source.mjs';
+import { guard, BUDGET_CORE_S } from '../verification/calibration/wave2-calibrate.mjs';
+import * as S from '../verification/statistic/wave2-statistic.mjs';
+
+test('W2-C1: M_cal 4.2e6 pairs for serial d = 641, 500,000 for the other 25; E >= 5 per cell at M_cal', () => {
+  assert.equal(M_CAL_641, 4200000); assert.equal(M_CAL, 500000);
+  for (const e of ENTRIES) {
+    assert.equal(mCal(e), e.kind === 'serial' && e.d === 641 ? 4200000 : 500000, e.id);
+    const l = S.lumpExact(S.lawExact(e), mCal(e)); let m = Infinity; for (const p of l.cells) m = Math.min(m, p * mCal(e));
+    assert.ok(m >= 5, `${e.id} min E ${m}`);
+  }
+  const e641 = ENTRIES.find((e) => e.d === 641); assert.ok(mCal(e641) >= 5 * 410881);
+});
+test('calibration plan: 26 entries on streams 101..126 (disjoint from wave 1), 1000 reps, budget 10 core-h', () => {
+  assert.equal(ENTRIES.length, 26); assert.deepEqual(ENTRIES.map((e) => e.stream), Array.from({ length: 26 }, (_, i) => i + STREAM_BASE));
+  assert.equal(STREAM_BASE, 101); assert.equal(BUDGET_CORE_S, 36000);
+});
+test('calibration guard: refuses without --after-control, without a PASS result, and outside nice 19', () => {
+  assert.match(guard(['node', 'x']), /--after-control/);
+  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => false, priority: 19 }), /missing or has no PASS/);
+  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => 'VERDICT: FAIL', priority: 19 }), /no PASS/);
+  assert.match(guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => 'VERDICT: PASS', priority: 0 }), /niceness 0/);
+  assert.equal(guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => 'VERDICT: PASS', priority: 19 }), null);
+  const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs'], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 2); assert.match(r.stderr, /refused: --after-control/);
+});
+test('calibration source: values in range, weightedPick index by cumulative weights; a tiny replicate is well formed', () => {
+  const fake = { below: (n) => n - 1, words: 0 };
+  const wp = ENTRIES.find((e) => e.id === 'weightedPick/serial-correlation/weights-1-3-6');
+  assert.equal(refSource(wp, { below: () => 0 })(), 0); assert.equal(refSource(wp, { below: () => 3 })(), 1); assert.equal(refSource(wp, { below: () => 4 })(), 2); assert.equal(refSource(wp, fake)(), 2);
+  const e = ENTRIES.find((x) => x.id === 'randomInt/serial-correlation/min-1-max-7'); assert.equal(refSource(e, fake)(), 6);
+  const s2 = ENTRIES.find((x) => x.id === 'randomInt/serial-correlation/min-0-max-2'); const M = 1000;
+  const r = replicate(s2, 0, M, S.lumpExact(S.lawExact(s2), M));
+  assert.equal(r.outcomes, 2 * M); assert.ok(r.p >= 0 && r.p <= 1);
+});
