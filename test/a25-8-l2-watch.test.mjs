@@ -2,7 +2,11 @@
 // Sec static read of f2ca334: L2-1..L2-7 each have a test below.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { l2Check, parseArgs, TAIL, PAUSE_CAP_S } from '../verification/ops/a25-8-l2-watch.mjs';
+import { l2Check, parseArgs, TAIL, PAUSE_CAP_S, resolveEvents } from '../verification/ops/a25-8-l2-watch.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const L = (o) => `${JSON.stringify({ run_id: 'r', boot_id: 'b', ...o })}\t${'0'.repeat(64)}\n`;
 const NOW = 1_800_000_000_000;
@@ -79,4 +83,21 @@ test('L2-9: --stale-s bounds and usage', () => {
   for (const v of ['0', '-1', '601', '1e9', 'x']) assert.equal(A('E', '--stale-s', v), null);
   assert.equal(A(), null);
   assert.equal(A('--stale-s', '300'), null);
+});
+
+test('O-8: a run dir resolves to the newest EVENTS.s<n> (numeric order); the CLI watches it; no file is CANNOT', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..'); const scr = join(root, 'test-scratch-a25-8-l2'); mkdirSync(scr, { recursive: true });
+  try {
+    const d = mkdtempSync(join(scr, 'r-'));
+    writeFileSync(join(d, 'EVENTS.s2'), L({ seq: 1, kind: 'hold', t_mono_ns: '1' }));
+    writeFileSync(join(d, 'EVENTS.s10'), L({ seq: 9, kind: 'hb', t_mono_ns: '2' }));
+    writeFileSync(join(d, 'EVENTS.s9'), L({ seq: 5, kind: 'hold', t_mono_ns: '1' }));
+    assert.equal(resolveEvents(d), join(d, 'EVENTS.s10'));
+    assert.equal(resolveEvents(join(d, 'EVENTS.s2')), join(d, 'EVENTS.s2'), 'a file path is used as is');
+    const cli = join(root, 'verification/ops/a25-8-l2-watch.mjs');
+    const ok = spawnSync(process.execPath, [cli, d], { encoding: 'utf8' }); assert.equal(ok.status, 0, ok.stdout);
+    const one = spawnSync(process.execPath, [cli, join(d, 'EVENTS.s9')], { encoding: 'utf8' }); assert.equal(one.status, 1);
+    const e = mkdtempSync(join(scr, 'e-')); const no = spawnSync(process.execPath, [cli, e], { encoding: 'utf8' });
+    assert.equal(no.status, 2); assert.match(no.stdout, /CANNOT read EVENTS: NO_EVENTS/);
+  } finally { rmSync(scr, { recursive: true, force: true }); }
 });

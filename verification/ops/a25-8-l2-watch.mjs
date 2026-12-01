@@ -3,8 +3,11 @@
 // One read per wake: a stat plus the last TAIL bytes of the EVENTS file. It does NOT verify MACs, never reads the
 // HMAC key, never writes anything, and never acts on the run. It is a status alarm only; evidence is verifyEvents().
 // Output: nothing and exit 0 when healthy. Otherwise one line on stdout and exit 1 (alarm) or 2 (cannot read).
-// Usage: node verification/ops/a25-8-l2-watch.mjs <EVENTS path> [--stale-s 600]
-import { openSync, readSync, fstatSync, closeSync } from 'node:fs';
+// Usage: node verification/ops/a25-8-l2-watch.mjs <EVENTS path | run dir> [--stale-s 600]
+// O-8 (round 2): given a directory (the run tree, e.g. <runDir>/run), it watches the newest per-session file
+// EVENTS.s<n> (largest n, numeric). A directory with no EVENTS.s<n> is CANNOT (exit 2).
+import { openSync, readSync, fstatSync, closeSync, statSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const TAIL = 65536;
@@ -66,13 +69,20 @@ export function parseArgs(argv) {
   return { path, staleS };
 }
 
+// O-8: a file path is used as is; a directory resolves to its EVENTS.s<n> with the largest n (numeric, not lexical).
+export function resolveEvents(path) {
+  if (!statSync(path).isDirectory()) return path;
+  const n = readdirSync(path).map((f) => /^EVENTS\.s(\d+)$/.exec(f)).filter(Boolean).map((m) => Number(m[1]));
+  if (!n.length) { const e = new Error('no EVENTS.s<n>'); e.code = 'NO_EVENTS'; throw e; }
+  return join(path, `EVENTS.s${Math.max(...n)}`);
+}
 function main(argv) {
   const a = parseArgs(argv);
-  if (!a) { process.stdout.write('L2 CANNOT usage: <EVENTS path> [--stale-s N], 0 < N <= 600\n'); return 2; }
+  if (!a) { process.stdout.write('L2 CANNOT usage: <EVENTS path | run dir> [--stale-s N], 0 < N <= 600\n'); return 2; }
   const { path, staleS } = a;
   let fd;
   try {
-    fd = openSync(path, 'r');
+    fd = openSync(resolveEvents(path), 'r');
     const st = fstatSync(fd);
     const n = Math.min(TAIL, st.size);
     const buf = Buffer.alloc(n);
