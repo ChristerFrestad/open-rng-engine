@@ -93,3 +93,23 @@ test('K1/K2: a failed finalize (key not destroyed) is a HOLD, never a key-destro
   const ev = readdirSync(join(o.runDir, 'run')).filter((x) => x.startsWith('EVENTS.s')).flatMap((x) => readFileSync(join(o.runDir, 'run', x), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l.split('\t')[0]));
   assert.ok(!ev.some((x) => x.kind === 'key-destroyed')); assert.ok(ev.some((x) => x.kind === 'finding' && x.cause === 'finalize-failed'));
 });
+
+test('OBS-1: destroy zero-overwrites the key bytes (fsync) before the unlink; nlink > 1 and a symlink are refused', async () => {
+  const fs = await import('node:fs');
+  const d = mkdtempSync(join(SCR, 'o1-')); const key = Buffer.alloc(32, 0xa5);
+  const p = writeKeyFile(d, 'run-o', key);
+  const fd = fs.openSync(p, 'r'); // same inode, read after the unlink
+  try {
+    assert.equal(destroyKeyFile(d, 'run-o'), true); assert.equal(existsSync(p), false);
+    const b = Buffer.alloc(32, 1); fs.readSync(fd, b, 0, 32, 0);
+    assert.deepEqual(b, Buffer.alloc(32), 'key bytes overwritten with zeros before unlink');
+  } finally { fs.closeSync(fd); }
+  assert.equal(destroyKeyFile(d, 'run-o'), true, 'absent file: nothing to destroy');
+  const q = writeKeyFile(d, 'run-h', key); fs.linkSync(q, join(d, 'other-name'));
+  assert.throws(() => destroyKeyFile(d, 'run-h'), /2 hard links/);
+  assert.ok(existsSync(q)); assert.deepEqual(fs.readFileSync(join(d, 'other-name')), key, 'refused: nothing touched');
+  fs.unlinkSync(join(d, 'other-name')); assert.equal(destroyKeyFile(d, 'run-h'), true);
+  fs.writeFileSync(join(d, 'target'), key); fs.symlinkSync(join(d, 'target'), keyPath(d, 'run-s'));
+  assert.throws(() => destroyKeyFile(d, 'run-s'), /not a 32-byte regular key file/);
+  assert.deepEqual(fs.readFileSync(join(d, 'target')), key);
+});

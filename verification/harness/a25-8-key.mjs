@@ -7,8 +7,8 @@
 //   2. refused in helper mode (ENTROPY_BACKSTOP_HELPER set; code 87);
 //   3. single-shot per grant; 4. a fresh Buffer; 5. never called on resume (resume reads the K-b file).
 // K-b file: <runParent>/keys/<run_id>.key, 0400, in a 0700 dir, outside the run tree and the mirror; never printed,
-// never in env, argv or a helper fd. Destroyed (unlinked) after composition and the final verify (K1/K2).
-import { mkdirSync, lstatSync, openSync, writeSync, fsyncSync, closeSync, readFileSync, unlinkSync, existsSync } from 'node:fs';
+// never in env, argv or a helper fd. Destroyed (zero-overwritten, fsynced, unlinked; OBS-1) after composition and the final verify (K1/K2).
+import { mkdirSync, lstatSync, openSync, writeSync, fsyncSync, closeSync, readFileSync, unlinkSync, existsSync, chmodSync, fstatSync, constants as FS } from 'node:fs';
 import { join } from 'node:path';
 import { fillBuffer } from '../../src/entropy/index.ts';
 import { KEY_BYTES } from './a25-8-ckpt.mjs';
@@ -60,8 +60,24 @@ export function readKeyFile(runParent, run_id) {
   if (!st.isFile() || (st.mode & 0o777) !== 0o400 || st.uid !== process.getuid() || st.size !== KEY_BYTES) throw new KeyError(1, 'key file must be a 0400 regular file of this uid, 32 bytes');
   return readFileSync(p);
 }
+// OBS-1 (CoS 21:55): the key bytes are overwritten with zeros and fsynced before the unlink. A file that is not a
+// regular 32-byte file of this uid, a symlink, or one with another hard link (nlink > 1: the bytes would survive
+// under the other name) is refused (KeyError; the finalize session then HOLDs finalize-failed). Residual: on a
+// journaling/CoW filesystem or SSD the old blocks may survive the overwrite; the overwrite is best effort only.
 export function destroyKeyFile(runParent, run_id) {
-  const p = keyPath(runParent, run_id);
-  if (existsSync(p)) { unlinkSync(p); fsyncDir(join(runParent, 'keys')); }
+  const p = keyPath(runParent, run_id); const dir = join(runParent, 'keys');
+  if (!existsSync(p)) return true;
+  checkDir(dir);
+  const st = lstatSync(p);
+  if (!st.isFile() || st.uid !== process.getuid() || st.size !== KEY_BYTES) throw new KeyError(1, 'destroy refused: not a 32-byte regular key file of this uid');
+  if (st.nlink !== 1) throw new KeyError(1, `destroy refused: key file has ${st.nlink} hard links`);
+  chmodSync(p, 0o600);
+  const fd = openSync(p, FS.O_WRONLY | FS.O_NOFOLLOW);
+  try {
+    const f = fstatSync(fd);
+    if (f.ino !== st.ino || f.dev !== st.dev || f.nlink !== 1) throw new KeyError(1, 'destroy refused: key file changed under us');
+    writeSync(fd, Buffer.alloc(KEY_BYTES), 0, KEY_BYTES, 0); fsyncSync(fd);
+  } finally { closeSync(fd); }
+  unlinkSync(p); fsyncDir(dir);
   return !existsSync(p);
 }
