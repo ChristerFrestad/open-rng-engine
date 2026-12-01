@@ -35,6 +35,8 @@ export function eventsView(localDir) {
       v.lastKind = o.kind;
     }
   }
+  // L-R4-1: a keyless HOLD (run CLI pre-read check: key missing, TKL-5 close-out, invalid close-out) is terminal too.
+  if (existsSync(join(localDir, 'keyless-hold.json'))) v.terminal = v.terminal ?? 'keyless-hold';
   return v;
 }
 

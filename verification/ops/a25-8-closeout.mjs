@@ -110,7 +110,16 @@ export function closeOutState(runDir, keyPath, { mutate = true } = {}) {
       const v = verifyCloseOut({ events, compositionSha256: compSha, keyState: keyFileState(keyPath).state, marker: m });
       return v.ok ? { state: 'finalized', form: v.form, observed: ks.state } : hold('close-out-invalid', { detail: v.why });
     }
+    if (ks.state === 'unexpected' && ks.mode === 0o600 && ks.size === KEY_BYTES && ks.nlink === 1) return hold('intent-key-not-zeroed', { detail: 'key file 0600 and not zero after the intent (crash between chmod and overwrite): operator review; chmod 0400 lets a resume redo the signed destroy' });
     return hold('key-file-unexpected', { detail: JSON.stringify(ks) });
   }
-  return { state: 'normal' }; // no close-out pending: the key read follows
+  // a 0400 key with another hard link is read normally: the finalize session refuses it with a MACed HOLD (M-C).
+  if (ks.state === 'intact' || (ks.state === 'unexpected' && ks.nlink > 1 && ks.mode === 0o400 && ks.size === KEY_BYTES)) return { state: 'normal' };
+  if (ks.state === 'absent') {
+    const complete = events.some((x) => x.o.kind === 'session-end' && x.o.reason === 'complete');
+    const lastFinalize = events.filter((x) => x.o.kind === 'session').at(-1)?.o.cause === 'finalize';
+    if (complete && compSha && lastFinalize) return hold('tkl5-unsigned-close-out', { detail: 'key gone, composition present, last session finalize, no intent and no key-destroyed line (pre-intent run): operator review' });
+    return hold('key-missing', { detail: `no key file; complete ${complete}, composition ${compSha ? 'present' : 'absent'}, close-out lines none` });
+  }
+  return hold('key-file-unexpected', { detail: JSON.stringify(ks) });
 }
