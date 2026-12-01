@@ -6,7 +6,7 @@
 //   {intent_ref: {seq, tag}}. A crash between 2 and 4 is recovered on resume: key intact -> redo 3-4 (signed);
 //   key zeroed or absent -> unsigned marker run/key-destroyed.unsigned.json (outside the MAC chain).
 import { existsSync, readdirSync, readFileSync, lstatSync, openSync, writeSync, fsyncSync, closeSync, linkSync, unlinkSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 
 export const MARKER = 'key-destroyed.unsigned.json';
@@ -35,9 +35,25 @@ export function keyFileState(p) {
   if (zero) return { state: 'zeroed', ...base };
   return { state: (st.mode & 0o777) === 0o400 ? 'intact' : 'unexpected', ...base };
 }
+// L-R4-2 (CoS 00:22): temp names carry a random suffix (pid reuse after a reboot under tini cannot collide); uniqueness,
+// not secrecy, so Math.random (no entropy draw) is enough.
+export const tmpName = (path) => `${path}.tmp.${process.pid}.${process.hrtime.bigint()}.${Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0')}`;
+// Safe stale-temp cleanup: only names `<base>.tmp.*` in the same directory, never followed (unlink removes a symlink
+// itself), only regular files or symlinks. Callers hold the run lock, so no live writer owns such a file; a temp file is
+// never the only copy (link-then-unlink), so removing it loses nothing.
+export function cleanStaleTmp(path) {
+  const dir = dirname(path); const pre = `${basename(path)}.tmp.`; const gone = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.startsWith(pre)) continue;
+    const p = join(dir, f); const st = lstatSync(p);
+    if (!st.isFile() && !st.isSymbolicLink()) continue;
+    unlinkSync(p); gone.push(f);
+  }
+  return gone;
+}
 function writeOnce(path, bytes) {
   if (existsSync(path)) { if (!readFileSync(path).equals(bytes)) throw new Error(`${path} exists with other content`); return 'existing'; }
-  const tmp = `${path}.tmp.${process.pid}.${process.hrtime.bigint()}.${Math.floor(Math.random() * 2 ** 32).toString(16)}`;
+  const tmp = tmpName(path);
   const fd = openSync(tmp, 'wx', 0o600);
   try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
   try { linkSync(tmp, path); } finally { unlinkSync(tmp); }

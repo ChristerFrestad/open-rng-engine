@@ -115,3 +115,31 @@ test('TKL-5: intent with the key intact but a different composition -> HOLD fina
   const b = r.cli('resume'); assert.equal(b.out?.status, 'hold', b.err); assert.equal(b.out.why, 'finalize-failed');
   assert.ok(existsSync(r.kp)); assert.ok(!r.ev().some((x) => x.o.kind === 'key-destroyed'));
 });
+
+// ---------------- L-R4-2 (CoS 00:22): random temp suffix + safe stale-temp cleanup ----------------
+test('L-R4-2: temp names are random per call; stale composition temps are removed, nothing else is touched', async () => {
+  const fs = await import('node:fs');
+  const { tmpName, cleanStaleTmp } = await import('../verification/ops/a25-8-closeout.mjs');
+  const { writeCompositionOnce } = await import('../verification/ops/a25-8-run.mjs');
+  const d = mkdtempSync(join(SCR, 'tmp-')); const p = join(d, 'composition.json');
+  const names = new Set(Array.from({ length: 50 }, () => tmpName(p)));
+  assert.equal(names.size, 50); for (const n of names) assert.match(n, /composition\.json\.tmp\.\d+\.\d+\.[0-9a-f]{8}$/);
+  // stale temps from a crashed finalize (incl. the old pid-only form and a symlink), plus neighbours that must survive
+  fs.writeFileSync(`${p}.tmp.${process.pid}`, 'stale'); fs.writeFileSync(`${p}.tmp.1.2.deadbeef`, 'stale');
+  fs.writeFileSync(join(d, 'target'), 'keep'); fs.symlinkSync(join(d, 'target'), `${p}.tmp.link`);
+  fs.mkdirSync(`${p}.tmp.dir`); fs.writeFileSync(join(d, 'other.json.tmp.1'), 'keep'); fs.writeFileSync(join(d, 'composition.jsonX.tmp.1'), 'keep');
+  assert.equal(writeCompositionOnce(p, Buffer.from('{"c":1}')), 'written');
+  assert.equal(fs.readFileSync(p, 'utf8'), '{"c":1}');
+  const left = fs.readdirSync(d).sort();
+  assert.deepEqual(left, ['composition.json', 'composition.json.tmp.dir', 'composition.jsonX.tmp.1', 'other.json.tmp.1', 'target']);
+  assert.equal(fs.readFileSync(join(d, 'target'), 'utf8'), 'keep', 'symlink target untouched');
+  assert.deepEqual(cleanStaleTmp(p), []);
+});
+test('L-R4-2: a stale composition temp from a crashed finalize (old pid suffix) no longer blocks the next finalize', () => {
+  const r = newRun('stale'); startComplete(r);
+  // a temp with the pid the next process will likely get cannot be predicted; plant several plausible names
+  for (const n of [1, 2, 7, 42, 100, 4096]) writeFileSync(`${r.comp}.tmp.${n}`, '{"torn');
+  const b = r.cli('resume'); assert.equal(b.out?.finalized, true, `${JSON.stringify(b.out)} ${b.err}`);
+  assert.ok(!readdirSync(join(r.runDir, 'run')).some((f) => f.includes('composition.json.tmp')), 'stale temps removed');
+  assert.deepEqual(verify(r), { ok: true, form: 'signed' });
+});

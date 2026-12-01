@@ -13,7 +13,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STOP_REASONS } from '../harness/a25-8-stop-decision.mjs';
 import { eventsView } from './a25-8-resume-watchdog.mjs';
-import { closeOutState, keyFileState } from './a25-8-closeout.mjs';
+import { closeOutState, keyFileState, tmpName, cleanStaleTmp } from './a25-8-closeout.mjs';
 // The K-b key path (same as a25-8-key.mjs keyPath; that module is loaded lazily with the grant).
 export const keyPathOf = (runDir, run_id) => join(runDir, 'keys', `${run_id}.key`);
 
@@ -164,7 +164,8 @@ export function writeCompositionOnce(path, bytes) {
     if (!Buffer.from(readFileSync(path)).equals(bytes)) throw new Error('composition.json differs from the recomputed composition');
     return 'existing';
   }
-  const tmp = `${path}.tmp.${process.pid}`;
+  cleanStaleTmp(path); // L-R4-2: under the run lock (finalize runs inside the session)
+  const tmp = tmpName(path);
   const fd = openSync(tmp, 'wx', 0o600);
   try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
   try { linkSync(tmp, path); } finally { unlinkSync(tmp); }
