@@ -144,7 +144,7 @@ test('CoS 00:33 (6): --cap-core-h is enforced by the meter; default 10, hard max
   // end to end: the CLI with a valid release but a cap above 60 exits 2 without work
   const tmp = fs.mkdtempSync(join(process.cwd(), 'test-scratch-w2cli-')); try {
     const f = join(tmp, 'rel.txt'); fs.writeFileSync(f, rel);
-    const r = spawnSync('nice', ['-n', '19', process.execPath, 'verification/calibration/wave2-calibrate.mjs', '--after-control', f, '--cap-core-h', '61', '--run-dir', join(tmp, 'rd')], { encoding: 'utf8', timeout: 30000 });
+    const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs', '--after-control', f, '--cap-core-h', '61', '--run-dir', join(tmp, 'rd')], { encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /cap-core-h 61/); assert.equal(fs.existsSync(join(tmp, 'rd')), false, 'no run dir: refused before any work');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
