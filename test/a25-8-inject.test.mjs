@@ -42,7 +42,7 @@ async function holdCase(id, { cause = null } = {}) {
   assert.equal(b.out?.status, 'hold', `${id}: second session ${JSON.stringify(b.out)} ${b.stderr.slice(-200)}`);
   assert.ok(!ev.some((o) => o.kind === 'session-end' && o.reason === 'complete'), `${id}: run completed`);
   assert.throws(() => readFinalState({ plan: E.a8Plan({ ...PLAN, extra: { fault_injection: true } }), runDir, mirrorDir: `${runDir}/mirror`, key: E.KEY, binding: E.binding, fsync: () => {}, consumersFor: E.consumersFor, kTests: E.K }), `${id}: NOT-PASSED`);
-  return { a, ev };
+  return { a, ev, runDir };
 }
 
 test('O-7: the case list covers J2 (a)-(e), 9 inadmissible T-CAUSE, T-CAP, T-ENOSPC (local, mirror), T-RSS', () => {
@@ -51,11 +51,18 @@ test('O-7: the case list covers J2 (a)-(e), 9 inadmissible T-CAUSE, T-CAP, T-ENO
   assert.throws(() => injectCase('nope'));
 });
 
-for (const [id, cause] of [['J2-a-helper', /exit|same-boot/], ['J2-a-parent', null], ['J2-b-helper', /exit|same-boot/], ['J2-b-parent', /heap-gate/], ['J2-c', /rss-gate/], ['J2-d', null], ['J2-e', null]]) {
+for (const [id, cause] of [['J2-a-helper', /exit|same-boot/], ['J2-a-parent', null], ['J2-b-helper', null], ['J2-b-parent', /heap-gate/], ['J2-c', /rss-gate/], ['J2-d', null], ['J2-e', null]]) {
   test(`O-7 J2 ${id}: HOLD + FINDING, no redraw or continuation, nothing completes`, async () => {
     const { a, ev } = await holdCase(id, { cause });
     if (id === 'J2-a-parent') assert.ok(ev.some((o) => o.kind === 'sup-exit' || (o.kind === 'finding' && /J2-a injected/.test(String(o.cause)))), 'the parent exception is recorded (sup-exit line, or a part FINDING naming it)');
     if (id === 'J2-d') assert.equal(a.signal, 'SIGSEGV');
+    if (id === 'J2-a-helper') { const f = ev.find((o) => o.kind === 'finding' && 'helper_signal' in o); assert.equal(f.helper_exit_code, 3); assert.equal(f.helper_signal, null); }
+    if (id === 'J2-b-helper') { // L-R3-4: the helper died of its own V8 heap limit (abort), distinct from J2-a's exit 3
+      const f = ev.find((o) => o.kind === 'finding' && 'helper_signal' in o);
+      assert.ok(f, 'helper death finding with its manner');
+      assert.ok(f.helper_signal === 'SIGABRT' || f.helper_exit_code === 134, JSON.stringify(f)); // V8 fatal OOM aborts
+      assert.notEqual(f.helper_exit_code, 3, 'not the J2-a exit 3');
+    }
     if (id === 'J2-e') assert.ok(a.signal !== null || a.status !== 0, 'V8 fatal heap abort');
   });
 }
@@ -88,9 +95,39 @@ test('O-7 T-CAP: an admissible stop that takes a stream from 4 to 5 discarded se
   assert.deepEqual({ ...stopDecision(rec(5), { operator_stop_window_s: 300 }) }, { verdict: 'HOLD', reason: 'discard-cap-exceeded' });
 });
 
-for (const id of ['T-ENOSPC-local', 'T-ENOSPC-mirror']) {
-  test(`O-7 ${id}: an ENOSPC on the WAL sync is HOLD + FINDING with no ingest of that batch`, async () => { await holdCase(id, { cause: /ENOSPC|IoError|WalError/ }); });
+for (const [id, where] of [['T-ENOSPC-local', 'local'], ['T-ENOSPC-mirror', 'mirror']]) {
+  test(`O-7 ${id}: an ENOSPC on the WAL sync is HOLD + FINDING with no ingest of that batch; the failed file is the ${where} one`, async () => {
+    const { ev, runDir } = await holdCase(id, { cause: /ENOSPC|IoError|WalError/ });
+    assert.ok(ev.some((o) => o.kind === 'finding' && /ENOSPC/.test(String(o.cause))));
+    const rec = JSON.parse(readFileSync(join(runDir, '..', 'inj-fsync-fail.json'), 'utf8'));
+    assert.equal(rec.code, 'ENOSPC'); assert.match(rec.path, /\/wal\//, rec.path);
+    if (where === 'mirror') assert.match(rec.path, /\/mirror\//, rec.path); else assert.doesNotMatch(rec.path, /\/mirror\//, rec.path);
+  });
 }
+
+// L-R3-4: T-CAP at integration level. Repeated kill -9 + reboot (admissible boot-id-change resumes) discard the in-flight
+// segments; the stop that takes the stream past DISCARD_CAP = 4 is a cap HOLD, and nothing spawns after it.
+test('O-7 T-CAP integration: kill -9 + reboot cycles until the discard cap; the over-cap stop HOLDs (discard-cap-exceeded)', () => {
+  const d = mkdtempSync(join(SCR, 'cap-')); const runDir = join(d, 'run'); const bootFile = join(d, 'boot'); writeFileSync(bootFile, 'boot-1');
+  const plan = { M: 6000, N: 1, S: 12, B: 32 };
+  let last = null;
+  for (let i = 1; i <= 8 && !(last && last.out?.status === 'hold'); i++) {
+    const a = drive({ runDir, bootFile, plan, kill: { point: 'after-fsync', n: 2 } });
+    if (a.out?.status === 'hold') { last = a; break; }
+    assert.equal(a.signal, 'SIGKILL', `cycle ${i}: ${JSON.stringify(a.out)} ${a.stderr.slice(-300)}`);
+    writeFileSync(bootFile, `boot-${i + 1}`);
+    last = null;
+  }
+  if (!last) last = drive({ runDir, bootFile, plan });
+  const ev = events(runDir);
+  const discards = ev.filter((o) => o.kind === 'discard').length;
+  const h = ev.find((o) => o.kind === 'finding' && o.cause === 'discard-cap-exceeded');
+  assert.ok(h, `no cap HOLD: ${JSON.stringify(ev.filter((o) => o.kind === 'finding' || o.kind === 'hold'))} discards ${discards}`);
+  assert.equal(discards, DISCARD_CAP, 'exactly C = 4 discards were admitted before the cap HOLD');
+  const iH = ev.indexOf(h);
+  assert.ok(!ev.slice(iH).some((o) => o.kind === 'spawn'), 'no spawn after the cap HOLD');
+  assert.ok(!ev.some((o) => o.kind === 'session-end' && o.reason === 'complete'));
+});
 
 test('O-7 T-RSS: two seeds, same plan, real VmHWM from /proc/self/status: both peaks within the plan bound; recorded', () => {
   const peaks = [];

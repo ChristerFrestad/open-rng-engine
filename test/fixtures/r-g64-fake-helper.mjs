@@ -47,7 +47,8 @@ for (let c = 0; c < n; c += per) {
   if (fault === 'shape' && c === 0) { if (codec.values > 1) { b[0] = b[codec.width]; } else b.fill(0xff, 0, codec.width); }
   h.update(b);
   out(fault === 'ragged' && c === 0 ? F.frame(F.FRAME.D, b.subarray(1)) : F.frame(F.FRAME.D, b));
-  if (fault.startsWith('sig-') && c === 0) process.kill(process.pid, fault.slice(4)); // A25-8 O-7 T-CAUSE: die by this signal mid-part
+  if (fault.startsWith('sig-') && c === 0) process.kill(process.pid, fault.slice(4));
+  if (fault === 'heap-oom' && c === 0) { const keep = []; for (;;) keep.push(new Array(1 << 16).fill(c)); } // A25-8 L-R3-4 J2-b-helper: V8 heap-limit abort // A25-8 O-7 T-CAUSE: die by this signal mid-part
 }
 if (fault === 'garbage') out(Buffer.from([0x5a, 1, 0, 0, 0, 0]));
 const gc = fault === 't-floor' ? P.HELPER_PLAN.part_floor - 1 : 3 * Math.max(1, n) + 20000;

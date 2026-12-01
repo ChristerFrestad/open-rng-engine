@@ -886,7 +886,7 @@ function spawnSegment(ctx, p, seg, c) {
           supexit_or_exception_line: false, oom_kill_delta_window: seams.oomKillDelta({ pid: child.pid, since_mono_ns: t0, until_mono_ns: now }), sigterm_ack: false },
         stop: stop ? { ...stop, consumed: stop.consumed === true, mac_ok: true } : null };
       const d = stopDecision(rec, { operator_stop_window_s: plan.operator_stop_window_s });
-      if (d.verdict === 'HOLD') { holdRun(ctx, d.reason, { stream: p.s.id, part: p.j, seg, wal_head: wal ? wal.batch - 1 : null, lost_staged_calls: lostStaged }); return done('hold'); }
+      if (d.verdict === 'HOLD') { holdRun(ctx, d.reason, { stream: p.s.id, part: p.j, seg, wal_head: wal ? wal.batch - 1 : null, lost_staged_calls: lostStaged, helper_signal: signal ?? null, helper_exit_code: signal ? null : code }); return done('hold'); } // L-R3-4: the death manner is recorded
       if (stop) stop.consumed = true;
       emit({ kind: 'consumed', ref: d.consume });
       emit({ kind: 'discard', stream: p.s.id, part: p.j, seg, cause: d.reason, journaled: wal ? wal.next : null, unseen: 'exact', unseen_calls: lostStaged, boot_ids: [ctx.sup.boot_id] });

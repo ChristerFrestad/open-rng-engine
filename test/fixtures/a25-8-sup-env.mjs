@@ -24,7 +24,8 @@ export function fakeSpawnPart(run_id, { seed = 's', faults = {} } = {}) {
   return (stream, j, calls, token, info) => {
     n += 1;
     const fault = faults[n] ?? 'none';
-    const c = spawn(process.execPath, [FAKE, '--run', run_id, '--stream', stream.id, '--rep', stream.rep, '--j', String(j), '--calls', String(calls), '--off', String(info.from), '--seed', seed, '--fault', fault, '--grant', String(token)],
+    // L-R3-4: 'heap-oom' runs the fake helper under a 16 MB V8 old space (the helper's own heap limit, v8_old_space_mb_helper).
+    const c = spawn(process.execPath, [...(fault === 'heap-oom' ? ['--max-old-space-size=16'] : []), FAKE, '--run', run_id, '--stream', stream.id, '--rep', stream.rep, '--j', String(j), '--calls', String(calls), '--off', String(info.from), '--seed', seed, '--fault', fault, '--grant', String(token)],
       { env: { ...process.env, ENTROPY_BACKSTOP_GRANT: String(token) }, stdio: ['ignore', 'ignore', 'inherit', 'pipe'] });
     SPAWNED.set(c, token); return c;
   };
