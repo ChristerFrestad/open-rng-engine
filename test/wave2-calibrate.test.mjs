@@ -82,3 +82,69 @@ test('L-R3-2: per-thread CPU (threadCpuUsage), running total persisted in the ru
     assert.throws(() => cpuMeter(fs.mkdtempSync(join(root, 'n-')), 100).add(NaN));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+// ---------------- CoS 00:33 (L-R5-1 prereq): per-entry M_cal input and the --cap-core-h flag ----------------
+test('CoS 00:33 (5): --mcal-file: per-entry M_cal by entry id, validated, recorded, covered by the release digest', async () => {
+  const W = await import('../verification/calibration/wave2-calibrate.mjs');
+  const id2 = ENTRIES[2].id, id11 = ENTRIES[11].id;
+  const file = JSON.stringify({ [id2]: 69023376, [id11]: 199584001 });
+  const rb = (t) => () => Buffer.from(t);
+  const mc = W.loadMcal(['--mcal-file', 'm.json'], { readBytes: rb(file) });
+  assert.equal(mc.sha256, createHash('sha256').update(file).digest('hex'));
+  assert.equal(W.mCalFor(ENTRIES[2], mc), 69023376); assert.equal(W.mCalFor(ENTRIES[11], mc), 199584001);
+  assert.equal(W.mCalFor(ENTRIES[3], mc), mCal(ENTRIES[3]), 'entries not named keep the W2-C1 default');
+  assert.equal(W.loadMcal(['x']), null); assert.equal(W.mCalFor(ENTRIES[2], null), mCal(ENTRIES[2]));
+  for (const [bad, re] of [['{"nope/x": 5}', /unknown entry id/], [`{"${id2}": 0}`, /positive integer/], [`{"${id2}": 1.5}`, /positive integer/], [`{"${id2}": "5"}`, /positive integer/],
+    [`{"${id2}": 1e300}`, /positive integer/], ['[]', /JSON object/], ['{}', /empty/], ['nope', /not JSON/], [`{"${id2}": 5, "${id2}": 6}`, /more than once/]]) assert.throws(() => W.loadMcal(['--mcal-file', 'm'], { readBytes: rb(bad) }), re, bad);
+  assert.throws(() => W.loadMcal(['--mcal-file', 'a', '--mcal-file', 'b'], { readBytes: rb(file) }), /more than once/);
+  assert.throws(() => W.loadMcal(['--mcal-file']), /needs a path/);
+  // recorded: source, file digest and the value used per entry run
+  const rec = W.mCalRecord(mc, [2, 3, 11]);
+  assert.deepEqual(rec.mcal_file, { path: 'm.json', sha256: mc.sha256 });
+  assert.deepEqual(rec.values, { [id2]: { M_cal: 69023376, source: 'mcal-file' }, [ENTRIES[3].id]: { M_cal: mCal(ENTRIES[3]), source: 'default' }, [id11]: { M_cal: 199584001, source: 'mcal-file' } });
+  assert.equal(W.mCalRecord(null, [0]).mcal_file, null);
+  const src = readFileSync('verification/calibration/wave2-calibrate.mjs', 'utf8');
+  assert.match(src, /const M = mCalFor\(e, mc\);/); assert.match(src, /M_cal: mCalRecord\(mc, idx\)/); assert.match(src, /prev\.row\.M_cal === mCalFor\(e, mc\)/);
+  // release coverage: the mcal-file line must equal the file; a release naming one refuses a run without it
+  const D = currentDigests(); const H = repoHead();
+  const body = (extra = []) => ['VERDICT: PASS', `commit: ${H.slice(0, 7)}`, ...Object.entries(D).map(([k, v]) => `${k}: ${v}`), ...extra].join('\n') + '\n';
+  const g = (argv, text) => guard(['node', 'x', '--after-control', 'F', ...argv], { exists: () => true, read: () => text, priority: 19, readBytes: rb(file) });
+  assert.equal(g(['--mcal-file', 'm.json'], body([`mcal-file: ${mc.sha256}`])), null);
+  assert.match(g(['--mcal-file', 'm.json'], body()), /mcal-file digest null/);
+  assert.match(g(['--mcal-file', 'm.json'], body([`mcal-file: ${'0'.repeat(64)}`])), /mcal-file digest 0+ != file/);
+  assert.match(g(['--mcal-file', 'm.json'], body([`mcal-file: ${mc.sha256}`, `mcal-file: ${mc.sha256}`])), /more than once/);
+  assert.match(g([], body([`mcal-file: ${mc.sha256}`])), /--mcal-file was not given/);
+  assert.equal(g([], body()), null);
+  assert.match(guard(['node', 'x', '--after-control', 'F', '--mcal-file', 'm'], { exists: () => true, read: () => body([`mcal-file: ${mc.sha256}`]), priority: 19, readBytes: rb('{"bad/id": 1}') }), /refused: --mcal-file: unknown entry id/);
+});
+test('CoS 00:33 (6): --cap-core-h is enforced by the meter; default 10, hard maximum 60', async () => {
+  const W = await import('../verification/calibration/wave2-calibrate.mjs');
+  assert.deepEqual(W.parseCap([]), { cap_core_h: 10, budget_core_s: 36000 }); assert.equal(W.CAP_CORE_H_MAX, 60); assert.equal(BUDGET_CORE_S, 36000);
+  assert.deepEqual(W.parseCap(['--cap-core-h', '60']), { cap_core_h: 60, budget_core_s: 216000 });
+  assert.deepEqual(W.parseCap(['--cap-core-h', '2.5']), { cap_core_h: 2.5, budget_core_s: 9000 });
+  for (const bad of ['60.01', '61', '0', '0.0', '-1', 'abc', '1e2', '', 'Infinity']) assert.throws(() => W.parseCap(['--cap-core-h', bad]), /cap-core-h/, bad);
+  assert.throws(() => W.parseCap(['--cap-core-h']), /not a number/);
+  assert.throws(() => W.parseCap(['--cap-core-h', '5', '--cap-core-h', '6']), /more than once/);
+  // the guard refuses a bad cap before any work
+  const D = currentDigests(); const H = repoHead();
+  const rel = ['VERDICT: PASS', `commit: ${H.slice(0, 7)}`, ...Object.entries(D).map(([k, v]) => `${k}: ${v}`)].join('\n') + '\n';
+  assert.match(guard(['node', 'x', '--after-control', 'F', '--cap-core-h', '61'], { exists: () => true, read: () => rel, priority: 19 }), /refused: --cap-core-h 61/);
+  assert.equal(guard(['node', 'x', '--after-control', 'F', '--cap-core-h', '60'], { exists: () => true, read: () => rel, priority: 19 }), null);
+  // the meter enforces the cap given: a 2 core-h cap is over at 7200 core-s, persisted with its budget
+  const src = readFileSync('verification/calibration/wave2-calibrate.mjs', 'utf8');
+  assert.match(src, /cpuMeter\(runDir, budget_core_s\)/); assert.match(src, /budget_core_s, cap_core_h \}/);
+  const fs = await import('node:fs'); const { join } = await import('node:path');
+  const root = join(process.cwd(), 'test-scratch-w2cap'); fs.mkdirSync(root, { recursive: true });
+  try {
+    const d = fs.mkdtempSync(join(root, 'c-')); const { budget_core_s } = W.parseCap(['--cap-core-h', '2']);
+    const m = W.cpuMeter(d, budget_core_s); assert.equal(m.add(7199), false); assert.equal(m.add(1), true);
+    assert.equal(JSON.parse(fs.readFileSync(join(d, W.CPU_FILE), 'utf8')).budget_core_s, 7200);
+    assert.equal(W.cpuMeter(d, W.parseCap([]).budget_core_s).over(), false, 'the same total under the default cap is not over');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  // end to end: the CLI with a valid release but a cap above 60 exits 2 without work
+  const tmp = fs.mkdtempSync(join(process.cwd(), 'test-scratch-w2cli-')); try {
+    const f = join(tmp, 'rel.txt'); fs.writeFileSync(f, rel);
+    const r = spawnSync('nice', ['-n', '19', process.execPath, 'verification/calibration/wave2-calibrate.mjs', '--after-control', f, '--cap-core-h', '61', '--run-dir', join(tmp, 'rd')], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /cap-core-h 61/); assert.equal(fs.existsSync(join(tmp, 'rd')), false, 'no run dir: refused before any work');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
