@@ -2,7 +2,7 @@
 // TestU01 driver, archives), rule 8 / M-153 floor, rule 17(i) counts, and the mutant self-test.
 // Digest literals are held here on their own (not imported from the harness), so a changed pin in
 // verification/harness/pins.mjs and a changed pinned file are each red here.
-// Rule 8 df table (HoQ ruling: all df-null K entries): the 9 ruled entries are fixed; the rest stay open and
+// Rule 8 df table (HoQ ruling: all df-null K entries): the 9 ruled entries and the 26 wave-1 entries (CoS 21:55, J3 8c77f42) are fixed; the rest stay open and
 // the harness is NOT-READY, which check:ph0 reports without failing and the evidence-run entry refuses.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -106,14 +106,44 @@ test('no evidence data in the harness directory', () => {
 const RULED = ['shuffle/adjacency/n-52-i-0', 'shuffle/adjacency/n-52-i-1', 'shuffle/adjacency/n-52-i-25', 'shuffle/adjacency/n-52-i-50',
   'randomInt/chi2/min-0-max-2147483649', 'randomInt/chi2/min-0-max-4294967296', 'randomInt/chi2/min-0-max-4294967297',
   'randomInt/chi2/min-0-max-281474976710656', 'shuffle/chi2/lehmer-52'];
+// Wave 1 (CoS 21:55, J3 8c77f42): the 26 accepted ids and their df literals, held here on their own.
+const WAVE1 = {
+ "randomInt/coupon-collector/min-0-max-2": 26,
+ "randomInt/coupon-collector/min-1-max-7": 91,
+ "randomInt/coupon-collector/min-1-max-38": 516,
+ "randomInt/coupon-collector/min-1-max-53": 696,
+ "randomInt/coupon-collector/min-0-max-100": 1218,
+ "randomInt/coupon-collector/min-0-max-2147483649": 43,
+ "randomInt/coupon-collector/min-0-max-4294967296": 833,
+ "randomInt/coupon-collector/min-0-max-38": 528,
+ "randomInt/coupon-collector/min-0-max-54": 719,
+ "randomInt/coupon-collector/min-0-max-4294967297": 5299,
+ "randomInt/coupon-collector/min-0-max-281474976710656": 833,
+ "shuffle/coupon-collector/lehmer-52": 696,
+ "randomInt/duplicates/min-0-max-2": 18,
+ "randomInt/duplicates/min-1-max-7": 15,
+ "randomInt/duplicates/min-1-max-38": 14,
+ "randomInt/duplicates/min-1-max-53": 14,
+ "randomInt/duplicates/min-0-max-100": 21,
+ "randomInt/duplicates/min-0-max-2147483649": 15,
+ "randomInt/duplicates/min-0-max-4294967296": 22,
+ "randomInt/duplicates/min-0-max-38": 13,
+ "randomInt/duplicates/min-0-max-54": 13,
+ "randomInt/duplicates/min-0-max-4294967297": 16,
+ "randomInt/duplicates/min-0-max-281474976710656": 22,
+ "shuffle/duplicates/lehmer-52": 22,
+ "shuffle/adjacency-mod4/n-52": 31,
+ "shuffle/adjacency-div4/n-52": 16
+};
+const FIXED = [...RULED, ...Object.keys(WAVE1)];
 function expectedDfCounts() {
   const nulls = loadKTests().filter((t) => t.df === null).map((t) => t.id);
-  const fixed = nulls.filter((id) => RULED.includes(id)).length;
+  const fixed = nulls.filter((id) => FIXED.includes(id)).length;
   return { dfNull: nulls.length, fixed, open: nulls.length - fixed };
 }
 
 // Digest and df literals held here on their own (not imported from the table).
-const DF_DIGEST = '1ed710bfb77b8e2a6736407386e60b70401398e88603b97b172d8df1d3817e63';
+const DF_DIGEST = 'bff24831c622a9acca48b4934b1b4ab5dee1dad0ba5208f33d7e5e74782ce9c8';
 test('rule 8 df table: ruled values, digest literal, K-list sha', () => {
   const kSha = sha('verification/k-tests-v1.1.json');
   assert.equal(kSha, 'f75299de7fa063b96e2a031ec7072ed4fe34f219a4bc04e3534125b973097c4c');
@@ -121,7 +151,8 @@ test('rule 8 df table: ruled values, digest literal, K-list sha', () => {
   assert.equal(createHash('sha256').update(df.dfTableCanonical()).digest('hex'), DF_DIGEST);
   for (const i of [0, 1, 25, 50]) assert.equal(df.DF_TABLE[`shuffle/adjacency/n-52-i-${i}`], 2651);
   for (const id of ['randomInt/chi2/min-0-max-2147483649', 'randomInt/chi2/min-0-max-4294967296', 'randomInt/chi2/min-0-max-4294967297', 'randomInt/chi2/min-0-max-281474976710656', 'shuffle/chi2/lehmer-52']) assert.equal(df.DF_TABLE[id], 999);
-  assert.deepEqual(Object.keys(df.DF_TABLE).sort(), [...RULED].sort());
+  for (const [id, v] of Object.entries(WAVE1)) assert.equal(df.DF_TABLE[id], v, id);
+  assert.deepEqual(Object.keys(df.DF_TABLE).sort(), [...FIXED].sort());
   assert.deepEqual(df.checkDfTable(loadKTests(), { kTestsSha256: kSha }), []);
 });
 
@@ -129,13 +160,13 @@ test('rule 8 readiness: open set computed from k-tests; evidence-run entry refus
   const k = loadKTests();
   const nulls = k.filter((t) => t.df === null);
   const c = expectedDfCounts();
-  assert.equal(c.fixed, RULED.length);
+  assert.equal(c.fixed, FIXED.length); assert.equal(c.fixed, 35); assert.equal(c.open, 41);
   const r = harnessReadiness();
   assert.equal(r.ready, false);
   assert.equal(r.df.dfNull, c.dfNull);
   assert.equal(r.df.dfNull, nulls.length);
   assert.equal(r.df.open.length, c.open);
-  assert.deepEqual(r.df.open, nulls.map((t) => t.id).filter((id) => !RULED.includes(id)));
+  assert.deepEqual(r.df.open, nulls.map((t) => t.id).filter((id) => !FIXED.includes(id)));
   assert.ok(r.df.open.every((id) => !(id in df.DF_TABLE)));
   assert.throws(() => assertEvidenceRunReady(), (e) => e.message.includes(`harness NOT-READY: rule 8 df open for ${c.open} of ${c.dfNull} df-null entries`));
 });
