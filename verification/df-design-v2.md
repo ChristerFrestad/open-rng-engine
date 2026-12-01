@@ -283,7 +283,7 @@ states.
 | [0,2) | 2^20 | 20 | v1 | 16384 | 128.0000 | 3052 | 1,000,079,360 | 57 | 5.59 | 0.01135 | 0.01298 |
 | | | | **F** = w1 | 4096 | 8.0000 | 12208 | 1,000,079,360 | 19 | 7.51 | 0.01849 | 0.02147 |
 | [1,7) | 6^8 | 8 | v1 | 16384 | 79.9098 | 7630 | 1,000,079,360 | 54 | 5.41 | 0.00900 | 0.01030 |
-| | | | **F** = w1 | 4096 | 4.9944 | 30518 | 1,000,013,824 | 16 | 6.55 | 0.01436 | 0.01672 |
+| | | | **F** = w1 | 4096 | 4.9944 | 30518 | 1,000,013,824 | 16 | 6.545 | 0.01436 | 0.01672 |
 | [1,38) | 37^4 | 4 | v1 | 16384 | 71.6148 | 15259 | 1,000,013,824 | 54 | 6.94 | 0.00672 | 0.00770 |
 | | | | **F** = w1 | 4096 | 4.4759 | 61036 | 1,000,013,824 | 15 | 14.03 | 0.01060 | 0.01236 |
 | [1,53) | 52^4 | 4 | v1 | 16384 | 18.3568 | 15259 | 1,000,013,824 | 29 | 9.25 | 0.01180 | 0.01362 |
@@ -439,7 +439,7 @@ Expectations, which are not rulings:
 
 ### 7.2 NIT and cite refresh (no ruling changes)
 
-- §6.2 duplicates F row (w1 config, b 4096): min E shown as 6.55 (read as "≥ 6.55") is exactly **6.545** (rounded up in the table).
+- §6.2 duplicates F row (w1 config, b 4096): min E shown as 6.55 (read as "≥ 6.55") is exactly **6.545** (was rounded up in the table; the F row now reads 6.545, r3).
 - The CPO-R114 cite in §6 (DECISIONS.md "85a51013…") now refers to DECISIONS.md at sha256 **b9f2ecdab5f3fec7fc26d9600e9c8ec367507f6cbec1bfe8bbe3a73a3ab5e98d** (current, after the λ erratum).
 
 ### 7.3 Report limitations (to be named verbatim in the evidence report)

@@ -33,3 +33,11 @@ test('wave 1: df recomputed from the exact lumping for adjacency and coupon d <=
     assert.ok(Math.min(...Array.from(l.cells, (p) => p * evidenceM(e))) >= 5, e.id);
   }
 });
+test('wave 1: df-design-v2 §6.2 F row states min E 6.545 (exact), matching the lumping', () => {
+  const row = readFileSync('verification/df-design-v2.md', 'utf8').split('\n').find((l) => l.includes('**F** = w1') && l.includes('| 30518 |'));
+  assert.match(row, /\| 30518 \| 1,000,013,824 \| 16 \| 6\.545 \|/);
+  const e = S.ENTRIES.find((x) => x.id === 'randomInt/duplicates/min-1-max-7');
+  const l = S.lumpExact(S.lawExact(e), 30518);
+  assert.equal(l.cells.length, 16);
+  assert.equal(Math.min(...Array.from(l.cells, (p) => p * 30518)).toFixed(3), '6.545');
+});
