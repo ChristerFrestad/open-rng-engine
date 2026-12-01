@@ -20,7 +20,7 @@ import { validatePlan, memoryGate, hbGuardFields } from './a25-8-plan.mjs';
 import { createEvents, eventsGenesis, verifyEvents, EventsError } from './a25-8-events.mjs';
 import { walCommitThenIngest, verifyChain, genesisTag, headCheck, replay, WalError } from './a25-8-wal.mjs';
 import { stopDecision, STOP_REASONS, DISCARD_CAP, SIGTERM_HANDLED_EXIT } from './a25-8-stop-decision.mjs';
-import { encodeCkpt, decodeCkpt, checkBinding, checkSlice, CkptError, splitKey, keyCommit, macFn, tagEq, journalGenesis, journalLine, verifyJournal, GENERATOR, EXIT_A25_8_BINDING } from './a25-8-ckpt.mjs';
+import { encodeCkpt, decodeCkpt, checkBinding, checkSlice, CkptError, splitKey, zeroKeys, keyCommit, macFn, tagEq, journalGenesis, journalLine, verifyJournal, GENERATOR, EXIT_A25_8_BINDING } from './a25-8-ckpt.mjs';
 import { makeIo, pairIo, IoError } from './a25-8-io.mjs';
 import { Sha256 } from './sha256-resumable.mjs';
 import { FrameReader, FRAME, codecFor } from './stream-frames.mjs';
@@ -178,7 +178,12 @@ export function logState(lines) {
 // opts: { plan, runDir, mirrorDir, keysDir, seams, key (64 B), grant { base, live(), next(), proof(child) },
 //   expect { src }, helperExpect, consumersFor(stream) -> { fixed, seq }, kTests, binding, tickMs, ctl? }
 // Resolves { status: 'complete' | 'hold' | 'hold-for-review' | 'stopped' | 'refused', why, session }.
+// OBS-2: the derived keys of a session are zeroed on every exit path (return, refusal, throw).
 export async function runSession(opts) {
+  const held = [];
+  try { return await runSessionKeyed(opts, held); } finally { for (const k of held) zeroKeys(k); }
+}
+async function runSessionKeyed(opts, held) {
   const { plan, runDir, mirrorDir, seams, key, grant, expect, helperExpect, consumersFor, kTests, binding } = opts;
   checkSeams(seams);
   const errs = validateA8Plan(plan);
@@ -186,7 +191,7 @@ export async function runSession(opts) {
   // T-PATH (r8-e4 / R-FI): the test-only injection hook is loaded only under a fault_injection:true plan (an INJ run_id).
   if (seams.hook !== undefined && plan.fault_injection !== true) throw new Error('supervisor: T-PATH: an injection hook outside a fault_injection plan');
   if (!grant || typeof grant.next !== 'function' || typeof grant.proof !== 'function' || typeof grant.live !== 'function') throw new Error('supervisor: a live evidence grant view is required (A25-1)');
-  const keys = splitKey(key, plan.run_id); const mac = macFn(keys.K_mac); const kc = keyCommit(key);
+  const keys = splitKey(key, plan.run_id); held.push(keys); const mac = macFn(keys.K_mac); const kc = keyCommit(key);
   const io = makeIo(seams.fsync); const L = layout(runDir, mirrorDir);
   for (const d of [L.run, L.ckpt, L.wal, L.payload, L.ctl, L.mirror, L.mckpt, L.mwal]) io.mkdir0700(d);
   const mono = () => { const v = seams.monoNs(); if (typeof v !== 'bigint') throw new Error('seam monoNs must return bigint'); return v; };
@@ -895,11 +900,14 @@ function spawnSegment(ctx, p, seg, c) {
 // log has session-end complete.
 export function readFinalState({ plan, runDir, mirrorDir, key, binding, fsync, consumersFor, kTests }) {
   const keys = splitKey(key, plan.run_id); const mac = macFn(keys.K_mac); const io = makeIo(fsync); const L = layout(runDir, mirrorDir);
-  const log = readLog(mac, L, plan.run_id, plan.plan_digest, io);
-  if (!logState(log.lines).complete) throw new Error('A25-8: final state refused before the run is complete (D22-8)');
-  const jl = verifyJournal(mac, io.read(L.journal), plan.run_id, plan.plan_digest).lines;
+  let jl;
+  try {
+    const log = readLog(mac, L, plan.run_id, plan.plan_digest, io);
+    if (!logState(log.lines).complete) throw new Error('A25-8: final state refused before the run is complete (D22-8)');
+    jl = verifyJournal(mac, io.read(L.journal), plan.run_id, plan.plan_digest).lines;
+  } catch (e) { zeroKeys(keys); throw e; }
   const out = {};
-  return (async () => {
+  return (async () => { try {
     for (const s of plan.streams) {
       const consumers = await consumersFor(s);
       for (let j = 0; j < s.parts.length; j++) {
@@ -921,5 +929,5 @@ export function readFinalState({ plan, runDir, mirrorDir, key, binding, fsync, c
     }
     void kTests;
     return out;
-  })();
+  } finally { zeroKeys(keys); } })(); // OBS-2
 }

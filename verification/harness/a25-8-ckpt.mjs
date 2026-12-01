@@ -30,6 +30,9 @@ export function splitKey(key, run_id) {
   const d = (info) => Buffer.from(hkdfSync('sha256', key, Buffer.from(run_id, 'utf8'), Buffer.from(info, 'utf8'), 32));
   return Object.freeze({ K_mac: d(HKDF_INFO.K_mac), K_enc: d(HKDF_INFO.K_enc), K_nonce: d(HKDF_INFO.K_nonce) });
 }
+// OBS-2 (CoS 21:55): the derived keys are zeroed when the session or the final read ends (the object stays frozen;
+// its Buffers are filled with 0). Any later use then MACs/decrypts with a zero key and fails closed.
+export function zeroKeys(keys) { if (keys) for (const k of Object.values(keys)) if (Buffer.isBuffer(k)) k.fill(0); }
 // K3: every tag and commit comparison is constant-time (length mismatch is a plain false).
 export const tagEq = (a, b) => Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.length === b.length && timingSafeEqual(a, b);
 export const keyCommit = (key) => sha(Buffer.concat([Buffer.from('A25-8 key commit v1\0', 'latin1'), key])).toString('hex');

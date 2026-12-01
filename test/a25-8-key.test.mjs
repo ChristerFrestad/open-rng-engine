@@ -113,3 +113,25 @@ test('OBS-1: destroy zero-overwrites the key bytes (fsync) before the unlink; nl
   assert.throws(() => destroyKeyFile(d, 'run-s'), /not a 32-byte regular key file/);
   assert.deepEqual(fs.readFileSync(join(d, 'target')), key);
 });
+
+test('OBS-2: derived keys are zeroed when runSession and readFinalState end', async () => {
+  const { zeroKeys } = await import('../verification/harness/a25-8-ckpt.mjs');
+  const k = splitKey(Buffer.alloc(32, 3), 'z'); zeroKeys(k);
+  for (const b of Object.values(k)) assert.deepEqual(b, Buffer.alloc(32));
+  const d = mkdtempSync(join(SCR, 'o2-')); const runDir = join(d, 'run');
+  const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 }); let ctx = null;
+  const key = Buffer.from(E.KEY);
+  const r = await SUP.runSession({ plan, runDir, mirrorDir: join(runDir, 'mirror'), key, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding, tickMs: 20,
+    seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }), onCtx: (c) => { ctx = c; } });
+  assert.equal(r.status, 'complete');
+  assert.ok(ctx && ctx.keys);
+  for (const n of ['K_mac', 'K_enc', 'K_nonce']) assert.deepEqual(ctx.keys[n], Buffer.alloc(32), n);
+  assert.deepEqual(key, E.KEY, 'K_run itself is the caller\'s (the CLI zeroes it)');
+  // readFinalState: works, then a second read still works (fresh derivation each call), and its keys are zeroed in finally.
+  const st = await SUP.readFinalState({ plan, runDir, mirrorDir: join(runDir, 'mirror'), key, binding: E.binding, fsync: () => {}, consumersFor: E.consumersFor, kTests: E.K });
+  assert.ok(st['S01/0']);
+  const src = readFileSync(join(E.ROOT, 'verification/harness/a25-8-supervisor.mjs'), 'utf8');
+  assert.match(src, /finally \{ zeroKeys\(keys\); \} \}\)\(\); \/\/ OBS-2/);
+  assert.match(src, /catch \(e\) \{ zeroKeys\(keys\); throw e; \}/);
+  await assert.rejects(async () => SUP.readFinalState({ plan, runDir: join(d, 'none'), mirrorDir: join(d, 'none', 'm'), key, binding: E.binding, fsync: () => {}, consumersFor: E.consumersFor, kTests: E.K }));
+});
