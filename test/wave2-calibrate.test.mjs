@@ -51,3 +51,19 @@ test('calibration source: values in range, weightedPick index by cumulative weig
   const r = replicate(s2, 0, M, S.lumpExact(S.lawExact(s2), M));
   assert.equal(r.outcomes, 2 * M); assert.ok(r.p >= 0 && r.p <= 1);
 });
+
+test('L-R3-2: per-thread CPU (threadCpuUsage), running total persisted in the run dir across invocations, fail closed', async () => {
+  const { cpuMeter, CPU_FILE } = await import('../verification/calibration/wave2-calibrate.mjs');
+  const fs = await import('node:fs'); const { join } = await import('node:path');
+  const src = fs.readFileSync('verification/calibration/wave2-calibrate.mjs', 'utf8');
+  assert.match(src, /process\.threadCpuUsage\(c0\)/); assert.doesNotMatch(src, /process\.cpuUsage\(/);
+  const root = join(process.cwd(), 'test-scratch-w2cal'); fs.mkdirSync(root, { recursive: true });
+  try {
+    const d = fs.mkdtempSync(join(root, 'm-'));
+    const a = cpuMeter(d, 100); assert.equal(a.total, 0); assert.equal(a.add(60), false);
+    const b = cpuMeter(d, 100); assert.equal(b.total, 60, 'persisted'); assert.equal(b.over(), false); assert.equal(b.add(40), true); assert.equal(cpuMeter(d, 100).over(), true);
+    fs.writeFileSync(join(d, CPU_FILE), 'garbage'); assert.throws(() => cpuMeter(d, 100), /malformed/);
+    fs.writeFileSync(join(d, CPU_FILE), '{"core_s":-1}'); assert.throws(() => cpuMeter(d, 100), /malformed/);
+    assert.throws(() => cpuMeter(fs.mkdtempSync(join(root, 'n-')), 100).add(NaN));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

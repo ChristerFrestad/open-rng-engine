@@ -20,6 +20,20 @@ import { a6Verdict, A6 } from '../statistic/wave1-statistic.mjs';
 import { ADAPTER_ID, KEY_HEX } from '../labkit/aes-ctr-ref.mjs';
 
 export const BUDGET_CORE_S = 10 * 3600;
+// L-R3-2 (CoS 23:35): the core-second total is kept in <run-dir>/cpu-total.json across invocations (atomic rewrite after
+// every task, checked at start). A missing file is 0; an unreadable or malformed file refuses (fail closed).
+export const CPU_FILE = 'cpu-total.json';
+export function cpuMeter(runDir, budget = BUDGET_CORE_S) {
+  const f = join(runDir, CPU_FILE);
+  let total = 0;
+  if (existsSync(f)) {
+    let o = null; try { o = JSON.parse(readFileSync(f, 'utf8')); } catch { o = null; }
+    if (!o || typeof o.core_s !== 'number' || !Number.isFinite(o.core_s) || o.core_s < 0) throw new Error(`wave2-calibrate: ${f} is malformed (refusing)`);
+    total = o.core_s;
+  }
+  const save = () => { writeFileSync(`${f}.tmp`, JSON.stringify({ core_s: total, budget_core_s: budget, updated: new Date().toISOString() }) + '\n'); renameSync(`${f}.tmp`, f); };
+  return { get total() { return total; }, over: () => total >= budget, add(s) { if (!(s >= 0)) throw new Error('cpu delta'); total += s; save(); return total >= budget; } };
+}
 const SELF = fileURLToPath(import.meta.url);
 // L-R3-1 (CoS 23:35): the release file is a dedicated file whose FIRST line is exactly one of RELEASE_VERDICTS, and which
 // names the controlled commit ("commit: <7-40 hex>", a prefix of the repo HEAD) and the three wave-2 digests
@@ -60,9 +74,10 @@ export function guard(argv, { priority = getPriority(), exists = existsSync, rea
 }
 if (!isMainThread) {
   parentPort.on('message', ({ ei, r0, r1, M, map, cells }) => {
-    const e = ENTRIES[ei]; const lumped = { map, cells }; const c0 = process.cpuUsage();
+    // L-R3-2: this worker thread's own CPU (the process-wide cpuUsage counter overcounts in worker_threads).
+    const e = ENTRIES[ei]; const lumped = { map, cells }; const c0 = process.threadCpuUsage();
     const out = []; for (let rep = r0; rep < r1; rep++) out.push({ rep, ...replicate(e, rep, M, lumped) });
-    const c = process.cpuUsage(c0);
+    const c = process.threadCpuUsage(c0);
     parentPort.postMessage({ ei, out, cpu_s: (c.user + c.system) / 1e6 });
   });
 } else if (process.argv[1] === SELF) {
@@ -79,7 +94,8 @@ if (!isMainThread) {
   const sha = (f) => createHash('sha256').update(readFileSync(new URL(f, import.meta.url))).digest('hex');
   const digests = { adapter: sha('../labkit/aes-ctr-ref.mjs'), statistic: sha('../statistic/wave2-statistic.mjs'), wave1_statistic: sha('../statistic/wave1-statistic.mjs'), 'wave2-source.mjs': sha('./wave2-source.mjs'), 'wave2-calibrate.mjs': sha('./wave2-calibrate.mjs'), R };
   const nW = Math.max(1, Math.min(availableParallelism(), 8));
-  const CH = 25; let cpu = 0; let over = false;
+  const CH = 25; const meter = cpuMeter(runDir); let over = meter.over();
+  if (over) { log(`budget ${BUDGET_CORE_S} core-s already used (${meter.total}): refusing to start`); console.error('wave2-calibrate: refused: core-hour budget already used'); process.exit(3); }
   const workers = Array.from({ length: nW }, () => new Worker(SELF));
   const runEntry = (ei, M, lumped) => new Promise((done, fail) => {
     const tasks = []; for (let r = 0; r < R; r += CH) tasks.push({ ei, r0: r, r1: Math.min(R, r + CH), M, map: lumped.map, cells: lumped.cells });
@@ -87,7 +103,7 @@ if (!isMainThread) {
     const finish = () => { for (const w of workers) { w.removeAllListeners('message'); w.off('error', fail); } done({ out }); };
     const feed = (wk) => { if (!over && next < tasks.length) { pending += 1; wk.postMessage(tasks[next++]); } else if (pending === 0) finish(); };
     for (const wk of workers) {
-      wk.on('message', (m) => { out.push(...m.out); cpu += m.cpu_s; if (cpu >= BUDGET_CORE_S) over = true; pending -= 1; feed(wk); });
+      wk.on('message', (m) => { out.push(...m.out); if (meter.add(m.cpu_s)) over = true; pending -= 1; feed(wk); });
       wk.once('error', fail);
     }
     for (const wk of workers) feed(wk);
@@ -116,7 +132,7 @@ if (!isMainThread) {
       flags_0_01: v.flags, verdict: v.pass ? 'PASS' : 'FAIL', pvalue_sha256: createHash('sha256').update(JSON.stringify(ps)).digest('hex'), pvalues: ps };
     writeFileSync(`${f}.tmp`, JSON.stringify({ digests, row }) + '\n'); renameSync(`${f}.tmp`, f);
     rows.push(row);
-    log(`entry ${ei} ${e.id}: done in ${Math.round((Date.now() - te) / 1000)} s (cpu total ${Math.round(cpu)} s): D ${row.ks_D} KS p ${row.ks_p_asymptotic_stephens} flags ${v.flags} ${row.verdict}`);
+    log(`entry ${ei} ${e.id}: done in ${Math.round((Date.now() - te) / 1000)} s (cpu total ${Math.round(meter.total)} s): D ${row.ks_D} KS p ${row.ks_p_asymptotic_stephens} flags ${v.flags} ${row.verdict}`);
   }
   for (const w of workers) await w.terminate();
   const doc = {
@@ -126,7 +142,7 @@ if (!isMainThread) {
     adapter: { id: ADAPTER_ID, key_hex: KEY_HEX, iv: 'BE32(stream) || BE32(rep) || 0^64; stream = entry index + 101, rep = 0..R-1', file_sha256: digests.adapter },
     harness_sha256: { 'wave2-source.mjs': digests['wave2-source.mjs'], 'wave2-calibrate.mjs': digests['wave2-calibrate.mjs'] },
     rule: { R, M_cal: 'W2-C1: 4.2e6 pairs (serial d = 641), 500,000 otherwise', ks_alpha: A6.KS_ALPHA, flag_level: A6.FLAG, flag_interval: A6.FLAGS, budget_core_s: BUDGET_CORE_S },
-    cpu_core_s: Math.round(cpu), budget_reached: over, seconds_this_invocation: Math.round((Date.now() - t0) / 1000), results: rows,
+    cpu_core_s_cumulative: Math.round(meter.total), budget_reached: over, seconds_this_invocation: Math.round((Date.now() - t0) / 1000), results: rows,
   };
   writeFileSync(outFile, JSON.stringify(doc) + '\n');
   log(`assembled ${rows.length} entries -> ${outFile}`);
