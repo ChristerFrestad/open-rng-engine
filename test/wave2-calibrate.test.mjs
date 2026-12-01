@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { ENTRIES, mCal, M_CAL, M_CAL_641, STREAM_BASE, replicate, refSource } from '../verification/calibration/wave2-source.mjs';
 import { guard, BUDGET_CORE_S, currentDigests, repoHead } from '../verification/calibration/wave2-calibrate.mjs';
 import * as S from '../verification/statistic/wave2-statistic.mjs';
@@ -20,7 +22,7 @@ test('calibration plan: 26 entries on streams 101..126 (disjoint from wave 1), 1
   assert.equal(ENTRIES.length, 26); assert.deepEqual(ENTRIES.map((e) => e.stream), Array.from({ length: 26 }, (_, i) => i + STREAM_BASE));
   assert.equal(STREAM_BASE, 101); assert.equal(BUDGET_CORE_S, 36000);
 });
-test('L-R3-1 calibration guard: exact verdict line, commit = HEAD, the three wave-2 digests, nice 19', () => {
+test('L-R3-1 + L-R4-3 calibration guard: exact verdict line, commit = HEAD, all six pinned digests, nice 19', () => {
   const D = currentDigests(); const H = repoHead(); assert.match(H, /^[0-9a-f]{40}$/);
   const body = (first, extra = {}) => [first, `commit: ${extra.commit ?? H.slice(0, 7)}`, ...Object.entries({ ...D, ...extra.d }).map(([k, v]) => `${k}: ${v}`)].join('\n') + '\n';
   const g = (text, o = {}) => guard(['node', 'x', '--after-control', 'F'], { exists: () => true, read: () => text, priority: 19, ...o });
@@ -36,6 +38,19 @@ test('L-R3-1 calibration guard: exact verdict line, commit = HEAD, the three wav
   for (const k of Object.keys(D)) assert.match(g(body('VERDICT: PASS', { d: { [k]: 'f'.repeat(64) } })), new RegExp(`${k.replace('.', '\\.')} digest`));
   assert.match(g(body('VERDICT: PASS').split('\n').filter((l) => !l.startsWith('wave2-source.mjs')).join('\n')), /wave2-source\.mjs digest null/);
   assert.match(g(body('VERDICT: PASS'), { priority: 0 }), /niceness 0/);
+  // L-R4-3: the release must also pin wave1-statistic, the labkit stream and wave1-source (each equal to the file)
+  assert.deepEqual(Object.keys(D), ['wave2-statistic.mjs', 'wave2-source.mjs', 'wave2-calibrate.mjs', 'wave1-statistic.mjs', 'labkit/aes-ctr-ref.mjs', 'wave1-source.mjs']);
+  const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex');
+  assert.equal(D['wave1-statistic.mjs'], sha('verification/statistic/wave1-statistic.mjs'));
+  assert.equal(D['labkit/aes-ctr-ref.mjs'], sha('verification/labkit/aes-ctr-ref.mjs'));
+  assert.equal(D['wave1-source.mjs'], sha('verification/calibration/wave1-source.mjs'));
+  for (const k of ['wave1-statistic.mjs', 'labkit/aes-ctr-ref.mjs', 'wave1-source.mjs']) {
+    assert.match(g(body('VERDICT: PASS').split('\n').filter((l) => !l.startsWith(`${k}: `)).join('\n')), new RegExp(`${k.replace(/[./]/g, '\\$&')} digest null`), `${k} line missing`);
+    assert.match(g(body('VERDICT: PASS'), { digests: () => ({ ...D, [k]: '0'.repeat(64) }) }), /digest/, `${k} edited on disk`);
+  }
+  // the round-4 release form (three wave-2 digests only) is refused now
+  const old = [`VERDICT: PASS`, `commit: ${H.slice(0, 7)}`, ...['wave2-statistic.mjs', 'wave2-source.mjs', 'wave2-calibrate.mjs'].map((k) => `${k}: ${D[k]}`)].join('\n') + '\n';
+  assert.match(g(old), /wave1-statistic\.mjs digest null/);
   assert.match(g(body('VERDICT: PASS'), { head: () => null }), /not the repo HEAD/);
   // the round-3 control result (PASS-WITH-FINDINGS with a Medium) must not unlock it
   assert.match(g('# CONTROL-RESULT-3\n\n## Verdict: PASS-WITH-FINDINGS, with 1 Medium (M-C), so NO PASS file\n'), /first line/);

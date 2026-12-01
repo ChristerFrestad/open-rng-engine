@@ -4,7 +4,8 @@
 // R = 1000 reps x 26 entries; M_cal 4.2e6 pairs (serial d = 641), 500,000 otherwise (W2-C1).
 // WRITTEN, NOT RUN: it runs only after the control of this code (CONTROL-REQUEST-3), on the box, at idle priority,
 // within a hard budget of 10 core-hours. Guards (all refuse before any work):
-//   --after-control <release file>  required; exact first-line verdict, the commit = repo HEAD, the 3 wave-2 digests (L-R3-1);
+//   --after-control <release file>  required; exact first-line verdict, the commit = repo HEAD, the DIGEST_FILES digests
+//                                   (3 wave-2 files + wave1-statistic, labkit stream, wave1-source: L-R3-1, L-R4-3);
 //   process niceness must be 19 (start it with: nice -n 19 ionice -c3 node ... ); SCHED_IDLE is the operator's choice;
 //   cumulative worker CPU time is checked after every task; at >= 10 core-h the run stops (entries done are kept).
 // Resumable per entry (<run-dir>/entry-NN.json, atomic, with digests). Default run dir under /workspace/rng-backup.
@@ -36,11 +37,14 @@ export function cpuMeter(runDir, budget = BUDGET_CORE_S) {
 }
 const SELF = fileURLToPath(import.meta.url);
 // L-R3-1 (CoS 23:35): the release file is a dedicated file whose FIRST line is exactly one of RELEASE_VERDICTS, and which
-// names the controlled commit ("commit: <7-40 hex>", a prefix of the repo HEAD) and the three wave-2 digests
-// ("wave2-statistic.mjs: <sha256>", "wave2-source.mjs: <sha256>", "wave2-calibrate.mjs: <sha256>"), each equal to the
-// file on disk. Anything else refuses.
+// names the controlled commit ("commit: <7-40 hex>", a prefix of the repo HEAD) and one "<name>: <sha256>" line per
+// DIGEST_FILES entry, each equal to the file on disk. Anything else refuses.
+// L-R4-3 (CoS 00:22): besides the three wave-2 files, every other file the run imports is pinned: wave1-statistic.mjs
+// (lumpExact, pearson, a6Verdict), the labkit stream labkit/aes-ctr-ref.mjs, and wave1-source.mjs (lazyShuffle, the
+// Lehmer reference source). A tree at HEAD with one of them edited is refused.
 export const RELEASE_VERDICTS = Object.freeze(['VERDICT: PASS', 'VERDICT: PASS-WITH-FINDINGS (no Medium or higher)']);
-export const DIGEST_FILES = Object.freeze({ 'wave2-statistic.mjs': '../statistic/wave2-statistic.mjs', 'wave2-source.mjs': './wave2-source.mjs', 'wave2-calibrate.mjs': './wave2-calibrate.mjs' });
+export const DIGEST_FILES = Object.freeze({ 'wave2-statistic.mjs': '../statistic/wave2-statistic.mjs', 'wave2-source.mjs': './wave2-source.mjs', 'wave2-calibrate.mjs': './wave2-calibrate.mjs',
+  'wave1-statistic.mjs': '../statistic/wave1-statistic.mjs', 'labkit/aes-ctr-ref.mjs': '../labkit/aes-ctr-ref.mjs', 'wave1-source.mjs': './wave1-source.mjs' });
 export function currentDigests() { return Object.fromEntries(Object.entries(DIGEST_FILES).map(([k, f]) => [k, createHash('sha256').update(readFileSync(new URL(f, import.meta.url))).digest('hex')])); }
 // HEAD of the repo this file is in, read from .git without a child process (dir or worktree "gitdir:" file; loose or packed ref).
 export function repoHead(root = fileURLToPath(new URL('../..', import.meta.url))) {
@@ -92,7 +96,7 @@ if (!isMainThread) {
   mkdirSync(runDir, { recursive: true });
   const log = (m) => appendFileSync(join(runDir, 'progress.log'), `${new Date().toISOString()} ${m}\n`);
   const sha = (f) => createHash('sha256').update(readFileSync(new URL(f, import.meta.url))).digest('hex');
-  const digests = { adapter: sha('../labkit/aes-ctr-ref.mjs'), statistic: sha('../statistic/wave2-statistic.mjs'), wave1_statistic: sha('../statistic/wave1-statistic.mjs'), 'wave2-source.mjs': sha('./wave2-source.mjs'), 'wave2-calibrate.mjs': sha('./wave2-calibrate.mjs'), R };
+  const digests = { wave1_source: sha('./wave1-source.mjs'), adapter: sha('../labkit/aes-ctr-ref.mjs'), statistic: sha('../statistic/wave2-statistic.mjs'), wave1_statistic: sha('../statistic/wave1-statistic.mjs'), 'wave2-source.mjs': sha('./wave2-source.mjs'), 'wave2-calibrate.mjs': sha('./wave2-calibrate.mjs'), R };
   const nW = Math.max(1, Math.min(availableParallelism(), 8));
   const CH = 25; const meter = cpuMeter(runDir); let over = meter.over();
   if (over) { log(`budget ${BUDGET_CORE_S} core-s already used (${meter.total}): refusing to start`); console.error('wave2-calibrate: refused: core-hour budget already used'); process.exit(3); }
@@ -140,7 +144,7 @@ if (!isMainThread) {
     date: new Date().toISOString(), node: process.version, openssl: process.versions.openssl,
     statistic: { id: S.STATISTIC_ID, file: 'verification/statistic/wave2-statistic.mjs', sha256: digests.statistic, wave1_statistic_sha256: digests.wave1_statistic },
     adapter: { id: ADAPTER_ID, key_hex: KEY_HEX, iv: 'BE32(stream) || BE32(rep) || 0^64; stream = entry index + 101, rep = 0..R-1', file_sha256: digests.adapter },
-    harness_sha256: { 'wave2-source.mjs': digests['wave2-source.mjs'], 'wave2-calibrate.mjs': digests['wave2-calibrate.mjs'] },
+    harness_sha256: { 'wave2-source.mjs': digests['wave2-source.mjs'], 'wave2-calibrate.mjs': digests['wave2-calibrate.mjs'], 'wave1-source.mjs': digests.wave1_source },
     rule: { R, M_cal: 'W2-C1: 4.2e6 pairs (serial d = 641), 500,000 otherwise', ks_alpha: A6.KS_ALPHA, flag_level: A6.FLAG, flag_interval: A6.FLAGS, budget_core_s: BUDGET_CORE_S },
     cpu_core_s_cumulative: Math.round(meter.total), budget_reached: over, seconds_this_invocation: Math.round((Date.now() - t0) / 1000), results: rows,
   };
