@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 // A25-8 run CLI (t1849u build). Commands: start | resume | status | stop | lift.
 //   start/resume: the ONLY production binding of the supervisor seams (SEC-PAUSE-3) and of the key and grant. They
-//     run inside startEvidenceRun (backstop preload + assertEvidenceRunReady + grant), so they refuse while the
-//     harness is NOT-READY, and they refuse without a sanctioned run-key source (r2 D1 evidenceRunKey is not built:
-//     open item, no key is drawn here). Nothing in this build starts T-K or a counted run.
+//     run inside withEvidenceGrant (backstop preload + assertEvidenceRunReady + grant), so they refuse while the
+//     harness is NOT-READY. The key is drawn by a25-8-key evidenceRunKey (round 2). Nothing here starts T-K.
 //   status: keyless summary of the newest EVENTS file (advisory, no MAC check).
 //   stop:   writes ctl/stop-<n>.json {target_role, reason, part}; the supervisor writes the MACed operator-stop line,
 //           then signals (N2/N6). reason must be one of STOP_REASONS.
 //   lift:   writes ctl/lift-<n>.json {ruling_path, ruling_sha256, clock_gap_seqs}; the supervisor checks F3.
-import { readFileSync, writeFileSync, renameSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,17 +17,17 @@ import { eventsView } from './a25-8-resume-watchdog.mjs';
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (!['start', 'resume', 'status', 'stop', 'lift'].includes(cmd)) throw new Error(`a25-8-run: unknown command ${cmd}`);
-  const o = { cmd, runDir: null, plan: null, role: null, reason: null, part: null, ruling: null, seqs: null };
+  const o = { cmd, runDir: null, mirrorDir: null, plan: null, role: null, reason: null, part: null, ruling: null, seqs: null };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i], v = () => { const x = rest[++i]; if (x === undefined) throw new Error(`a25-8-run: ${a} needs a value`); return x; };
-    if (a === '--run-dir') o.runDir = v(); else if (a === '--plan') o.plan = v(); else if (a === '--role') o.role = v(); else if (a === '--reason') o.reason = v();
+    if (a === '--run-dir') o.runDir = v(); else if (a === '--mirror-dir') o.mirrorDir = v(); else if (a === '--plan') o.plan = v(); else if (a === '--role') o.role = v(); else if (a === '--reason') o.reason = v();
     else if (a === '--part') o.part = v(); else if (a === '--ruling') o.ruling = v(); else if (a === '--seqs') o.seqs = v().split(',').map(Number);
     else throw new Error(`a25-8-run: unknown argument ${a}`);
   }
   if (!o.runDir || !o.runDir.startsWith('/')) throw new Error('a25-8-run: --run-dir must be absolute');
   if (cmd === 'stop' && (!['supervisor', 'helper'].includes(o.role) || !STOP_REASONS.includes(o.reason) || (o.role === 'helper' && !o.part))) throw new Error(`a25-8-run: stop needs --role supervisor|helper, --reason ${STOP_REASONS.join('|')} and --part for a helper`);
   if (cmd === 'lift' && (!o.ruling || !o.ruling.startsWith('/') || !Array.isArray(o.seqs) || o.seqs.some((x) => !Number.isSafeInteger(x)))) throw new Error('a25-8-run: lift needs --ruling /abs/path and --seqs n,n');
-  if (cmd === 'start' && !o.plan) throw new Error('a25-8-run: start needs --plan');
+  if (cmd === 'start' && (!o.plan || !o.mirrorDir)) throw new Error('a25-8-run: start needs --plan and --mirror-dir');
   return o;
 }
 
@@ -47,18 +46,78 @@ export function requestLift({ runDir, ruling, seqs }) {
 }
 export function status({ runDir }) { return eventsView(join(runDir, 'run')); }
 
-// The production key source. r2 D1 (evidenceRunKey) is not built and the backstop pins its callers, so this build
-// draws no key: start/resume fail closed here (open item for HoQ/Sec, reported in CONTROL-REQUEST).
-export function productionRunKey() {
-  throw new Error('a25-8-run: no sanctioned run-key source (r2 D1 evidenceRunKey not built); start/resume refused');
+// ---- production binding (round 2, O-2; CoS ruling 20:53) ----
+// start: guard (preload + assertEvidenceRunReady, refused while NOT-READY) -> grant -> evidenceRunKey(g) (the ONLY
+// draw, single-shot) -> K-b file -> run config -> prodSeams(realSpawnPart, cgroup oom counter) -> runSession.
+// resume: same guard and grant, reads the K-b file (never draws). complete: final verify (readFinalState), the
+// composition record, then the key file is destroyed (K1/K2). The key is never printed, logged or put in env/argv.
+const MARK = Symbol.for('open-rng-engine/entropy-backstop/v1');
+export async function withEvidenceGrant(fn) {
+  const desc = Object.getOwnPropertyDescriptor(globalThis, MARK);
+  const ev = desc && !desc.writable && !desc.configurable && desc.value && desc.value.evidence;
+  if (!ev || typeof ev.open !== 'function' || typeof ev.close !== 'function') throw new Error('a25-8-run: refused without the entropy-backstop preload (G-45)');
+  const { assertEvidenceRunReady } = await import('../harness/evidence-entry.mjs');
+  assertEvidenceRunReady(); // refused while the harness is NOT-READY (rule 18)
+  const g = await ev.open(); // the backstop re-runs the guard itself
+  try { return await fn(g); } finally { ev.close(g); }
+}
+export const runConfigPath = (runDir) => join(runDir, 'a25-8-run.json');
+
+export async function prodDeps() {
+  const K = await import('../harness/a25-8-key.mjs');
+  const SL = await import('../harness/stream-launcher.mjs');
+  const RP = await import('../harness/run-plan.mjs');
+  const SP = await import('../harness/a25-8-seams-prod.mjs');
+  const SUP = await import('../harness/a25-8-supervisor.mjs');
+  return {
+    withGrant: withEvidenceGrant, drawKey: K.evidenceRunKey, writeKey: K.writeKeyFile, readKey: K.readKeyFile, destroyKey: K.destroyKeyFile,
+    grantView: SL.liveGrant, runSession: SUP.runSession, readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
+    bind: (plan, runDir) => {
+      const clone = SL.pinnedCloneState(RP.ROOT, plan.pinned ?? null);
+      if (!clone.ok) throw new Error(`a25-8-run: evidence refused (D22-5): ${clone.why.join('; ')}`);
+      const b = RP.bindings(RP.ROOT); const manifest = SL.writeHelperManifest(join(runDir, 'run'));
+      const bsha = b.files['tools/ci/entropy-backstop.mjs'];
+      return { binding: { head: clone.head, tree: clone.tree, node_version: b.node_version, node_binary_sha256: b.node_binary_sha256, src_digest: b.src_digest, preload_sha256: bsha, manifest_sha256: manifest.sha256 },
+        expect: { src: RP.srcManifest(RP.ROOT) }, helperExpect: { ...RP.HELPER_PLAN, backstop_sha256: bsha, manifest_sha256: manifest.sha256 },
+        kTests: RP.loadKTests(RP.ROOT), consumersFor: (st) => SL.streamConsumers(st), seams: SP.prodSeams({ spawnPart: SL.realSpawnPart(plan, manifest), oomKillDelta: SP.oomKillCounter() }) };
+    },
+  };
 }
 
-export async function startOrResume(o, { startEvidenceRun } = {}) {
-  const entry = startEvidenceRun ?? (await import('../harness/evidence-entry.mjs')).startEvidenceRun;
-  return entry(async () => {
-    const key = productionRunKey(); // throws: fail closed before any spawn
-    void key; void o;
-    throw new Error('a25-8-run: unreachable');
+export async function startOrResume(o, deps = null) {
+  const d = deps ?? await prodDeps();
+  return d.withGrant(async (g) => {
+    let cfg;
+    if (o.cmd === 'start') {
+      if (existsSync(runConfigPath(o.runDir))) throw new Error('a25-8-run: run exists; use resume');
+      if (!o.mirrorDir || !o.mirrorDir.startsWith('/') || o.mirrorDir === o.runDir || o.mirrorDir.startsWith(`${o.runDir}/`)) throw new Error('a25-8-run: --mirror-dir must be absolute and outside --run-dir');
+      const bytes = readFileSync(o.plan); cfg = { plan_path: o.plan, plan_sha256: createHash('sha256').update(bytes).digest('hex'), mirror_dir: o.mirrorDir };
+    } else cfg = JSON.parse(readFileSync(runConfigPath(o.runDir), 'utf8'));
+    const pbytes = readFileSync(cfg.plan_path);
+    if (createHash('sha256').update(pbytes).digest('hex') !== cfg.plan_sha256) throw new Error('a25-8-run: plan file changed since start');
+    const plan = JSON.parse(pbytes.toString('utf8'));
+    mkdirSync(join(o.runDir, 'run'), { recursive: true, mode: 0o700 });
+    let key;
+    if (o.cmd === 'start') { key = d.drawKey(g); d.writeKey(o.runDir, plan.run_id, key); writeFileSync(runConfigPath(o.runDir), JSON.stringify(cfg), { flag: 'wx', mode: 0o600 }); }
+    else key = d.readKey(o.runDir, plan.run_id); // resume never draws
+    try {
+      const b = d.bind(plan, o.runDir);
+      let ctxRef = null;
+      const onTerm = () => { const code = ctxRef ? d.supervisorSigterm(ctxRef) : null; if (code !== null) process.exit(code); };
+      process.on('SIGTERM', onTerm);
+      let r;
+      try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, onCtx: (c) => { ctxRef = c; } }); }
+      finally { process.removeListener('SIGTERM', onTerm); }
+      if (r.status === 'complete') {
+        const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
+        const comp = Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }]));
+        writeFileSync(join(o.runDir, 'run', 'composition.json'), JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: comp }), { flag: 'wx', mode: 0o600 });
+        const gone = d.destroyKey(o.runDir, plan.run_id);
+        writeFileSync(join(o.runDir, 'run', 'key-destroyed.json'), JSON.stringify({ run_id: plan.run_id, key_destroyed: gone }), { mode: 0o600 });
+        return { status: r.status, session: r.session, key_destroyed: gone };
+      }
+      return { status: r.status, why: r.why ?? null, session: r.session ?? null };
+    } finally { key.fill(0); }
   });
 }
 

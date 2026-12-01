@@ -106,11 +106,9 @@ test('run CLI: stop and lift write ctl requests the supervisor accepts; bad requ
   assert.ok(readdirSync(join(d, 'run', 'run', 'ctl')).every((x) => !x.endsWith('.tmp')));
 });
 
-test('run CLI: status is keyless; start/resume fail closed (harness gate, then no sanctioned key source)', async () => {
+test('run CLI: status is keyless; start/resume fail closed before any key draw while NOT-READY or without the preload', async () => {
   const d = mkdtempSync(join(SCR, 'c-')); await run(d);
   assert.equal(status({ runDir: join(d, 'run') }).complete, true);
   await assert.rejects(() => startOrResume({ cmd: 'resume', runDir: '/x' }), /NOT-READY|preload|grant/);
-  let inside = false;
-  await assert.rejects(() => startOrResume({ cmd: 'resume', runDir: '/x' }, { startEvidenceRun: async (fn) => { inside = true; return fn({}); } }), /no sanctioned run-key source/);
-  assert.equal(inside, true);
+  assert.throws(() => parseArgs(['start', '--run-dir', '/r', '--plan', '/p']), /mirror-dir/);
 });

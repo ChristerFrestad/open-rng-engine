@@ -1,0 +1,82 @@
+// A25-8 round 2 O-2 (CoS ruling 20:53): evidenceRunKey through src/entropy fillBuffer (backstop unchanged), the K-b
+// key file, and the run CLI's production binding (fake helper, injected grant; the real start stays refused).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync, chmodSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import * as E from './fixtures/a25-8-sup-env.mjs';
+import { evidenceRunKey, writeKeyFile, readKeyFile, destroyKeyFile, keyPath, EXIT_KEY_HELPER } from '../verification/harness/a25-8-key.mjs';
+import { splitKey } from '../verification/harness/a25-8-ckpt.mjs';
+import * as SUP from '../verification/harness/a25-8-supervisor.mjs';
+import { startOrResume } from '../verification/ops/a25-8-run.mjs';
+
+const SCR = join(E.ROOT, 'test-scratch-a25-8-key');
+mkdirSync(SCR, { recursive: true });
+process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
+const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');
+const fakeEv = (tok) => ({ token: (g) => (g && g.open ? tok : null) });
+
+test('O-2: evidenceRunKey: refused without an open grant, in helper mode, and a second time per grant; 32 fresh bytes', () => {
+  assert.throws(() => evidenceRunKey({ open: false }, { env: {}, ev: fakeEv('t1') }), /no open evidence grant/);
+  assert.throws(() => evidenceRunKey({ open: true }, { env: { ENTROPY_BACKSTOP_HELPER: 'a25' }, ev: fakeEv('t1') }), (e) => e.code === EXIT_KEY_HELPER);
+  const a = evidenceRunKey({ open: true }, { env: {}, ev: fakeEv('t1') });
+  assert.equal(a.length, 32); assert.ok(a.some((x) => x !== 0));
+  assert.throws(() => evidenceRunKey({ open: true }, { env: {}, ev: fakeEv('t1') }), /single-shot/);
+  const b = evidenceRunKey({ open: true }, { env: {}, ev: fakeEv('t2') });
+  assert.notDeepEqual(a, b); assert.notEqual(a.buffer, b.buffer);
+  assert.throws(() => evidenceRunKey({ open: true }, { env: {} }), /preload is not loaded/, 'without the preload the real API is refused');
+});
+
+test('O-2: under the real backstop preload the draw passes checkCaller; a direct randomBytes from harness code is still refused', () => {
+  const d = mkdtempSync(join(SCR, 'p-'));
+  const f = join(d, 'probe.mjs');
+  writeFileSync(f, `const K = await import(${JSON.stringify(join(E.ROOT, 'verification/harness/a25-8-key.mjs'))});
+const k = K.evidenceRunKey({ open: true }, { env: {}, ev: { token: () => 'tok' } });
+process.stdout.write('draw ' + k.length + '\\n');
+const { randomBytes } = await import('node:crypto');
+try { randomBytes(4); process.stdout.write('direct allowed\\n'); } catch { process.stdout.write('direct refused\\n'); }
+`);
+  const r = spawnSync(process.execPath, ['--import', BACKSTOP, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 60000 });
+  assert.match(r.stdout, /draw 32/, r.stderr); assert.match(r.stdout, /direct refused/); assert.doesNotMatch(r.stdout, /direct allowed/);
+  const src = readFileSync(join(E.ROOT, 'verification/harness/a25-8-key.mjs'), 'utf8');
+  for (const bad of ['randomBytes(', 'randomFillSync(', 'getRandomValues(', "from 'node:crypto'"]) assert.ok(!src.includes(bad), bad);
+  assert.equal(spawnSync('git', ['diff', '--quiet', '1ea14b3', '--', 'tools/ci/entropy-backstop.mjs', 'src/'], { cwd: E.ROOT }).status, 0, 'backstop and src unchanged');
+});
+
+test('O-2: K-b file is 0400 in a 0700 keys/ dir; read refuses a widened mode; destroy unlinks it', () => {
+  const d = mkdtempSync(join(SCR, 'k-')); const key = Buffer.alloc(32, 9);
+  const p = writeKeyFile(d, 'run-a', key);
+  assert.equal(p, keyPath(d, 'run-a')); assert.equal(statSync(p).mode & 0o777, 0o400); assert.equal(statSync(join(d, 'keys')).mode & 0o777, 0o700);
+  assert.deepEqual(readKeyFile(d, 'run-a'), key);
+  assert.throws(() => writeKeyFile(d, 'run-a', key), /EEXIST/, 'never overwritten');
+  chmodSync(p, 0o600); assert.throws(() => readKeyFile(d, 'run-a'), /0400/); chmodSync(p, 0o400);
+  chmodSync(join(d, 'keys'), 0o755); assert.throws(() => readKeyFile(d, 'run-a'), /0700/); chmodSync(join(d, 'keys'), 0o700);
+  assert.throws(() => keyPath(d, '../x'));
+  assert.equal(destroyKeyFile(d, 'run-a'), true); assert.equal(existsSync(p), false);
+});
+
+test('O-2 production binding: start draws once, resume reads the file, complete composes and destroys the key; no key bytes in any output', async () => {
+  const d = mkdtempSync(join(SCR, 'b-')); const runDir = join(d, 'rd'); const mirrorDir = join(d, 'mirror');
+  const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 }); const planPath = join(d, 'plan.json'); writeFileSync(planPath, JSON.stringify(plan));
+  let draws = 0, grants = 0; let drawn = null; let killAt = 1;
+  const deps = {
+    withGrant: async (fn) => { grants += 1; return fn({ open: true, n: grants }); },
+    drawKey: (g) => { draws += 1; drawn = Buffer.from(evidenceRunKey(g, { env: {}, ev: { token: (x) => `tok-${x.n}` } })); return Buffer.from(drawn); },
+    writeKey: writeKeyFile, readKey: readKeyFile, destroyKey: destroyKeyFile,
+    grantView: () => E.grantView(), runSession: async (o) => { if (killAt-- > 0) return { status: 'stopped-for-test' }; return SUP.runSession({ ...o, tickMs: 20 }); },
+    readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
+    bind: () => ({ binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }),
+  };
+  const a = await startOrResume({ cmd: 'start', runDir, mirrorDir, plan: planPath }, deps);
+  assert.equal(a.status, 'stopped-for-test'); assert.equal(draws, 1); assert.ok(existsSync(keyPath(runDir, plan.run_id)));
+  await assert.rejects(() => startOrResume({ cmd: 'start', runDir, mirrorDir, plan: planPath }, deps), /use resume/);
+  const b = await startOrResume({ cmd: 'resume', runDir }, deps);
+  assert.equal(b.status, 'complete', JSON.stringify(b)); assert.equal(draws, 1, 'resume never draws'); assert.equal(b.key_destroyed, true);
+  assert.equal(existsSync(keyPath(runDir, plan.run_id)), false);
+  assert.ok(existsSync(join(runDir, 'run', 'composition.json')));
+  const k = splitKey(drawn, plan.run_id); const needles = [drawn, k.K_mac, k.K_enc, k.K_nonce].flatMap((x) => [x.toString('hex'), x.toString('base64')]);
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+  for (const f of [...walk(runDir), ...walk(mirrorDir)]) { const t = readFileSync(f); for (const n of needles) assert.ok(!t.includes(n) && !t.toString('latin1').includes(n), `T-L K4: key material in ${f}`); }
+  await assert.rejects(() => startOrResume({ cmd: 'start', runDir: join(d, 'x'), mirrorDir: join(d, 'x', 'm'), plan: planPath }, deps), /outside --run-dir/);
+});

@@ -375,7 +375,7 @@ export function writeHelperManifest(runDir) {
   if (sha(readFileSync(path)) !== sha256) throw new Error('helper manifest changed while writing (A25-2)');
   return { path, sha256 };
 }
-function realSpawnPart(plan, manifest) {
+export function realSpawnPart(plan, manifest) { // exported for the A25-8 run CLI's production binding (round 2)
   if (!manifest || typeof manifest.path !== 'string' || typeof manifest.sha256 !== 'string') throw new Error('realSpawnPart: no helper manifest (A25-2)');
   return (stream, j, calls, token) => {
     const env = helperSpawnEnv(process.env, { token, manifestPath: manifest.path, manifestSha256: manifest.sha256 });
