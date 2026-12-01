@@ -1,6 +1,7 @@
 # Rule 8 df design note v3: WAVE 2 (DESIGN ONLY, NOT CODE): runs x 13, serial correlation x 13
 
-Status: proposal for the independent Quant check, then the CPO four-point variant test (df-design-v2 §6.4) and the
+Status: ACCEPTED with fixes (CoS 22:32 on WAVE2-CHECK-RESULT bccb51f1: 27/100 text; exact serial lambda80/MDD80 for
+the seven df > 2000 rows; W2-C1 d=641 M_cal 4.2e6 pairs; Q-W2-1 stop at M observations). Originally a proposal for the independent Quant check, then the CPO four-point variant test (df-design-v2 §6.4) and the
 HoQ ruling. Nothing here closes an entry. No statistic code, no df-table entry, no calibration. K (K' = 157), the
 threshold and n are unchanged. Written 2026-12-01 CET by CoS dev (A25-8 round 3) on the CoS 21:16 ruling.
 
@@ -11,8 +12,8 @@ closure standard v2 (EBC); df-design-v2 §0 (common rules), §5 (wave-2 plan and
 
 Tables: computed by `rng-work/a25-8-build-notes/wave2/wave2-tables.py` (outside the repo: G-45 forbids interpreter
 scripts in the tree; it reuses df-design-v2's power.py 4689c26d for chi2_crit / lambda80). Its output is copied
-verbatim below. Exact laws are Fractions; power labels as in v2 §6.1 ([A2] local noncentral chi2), plus [A4]: for
-df > 2000 the 80% noncentrality uses a normal approximation (conservative, stated, to be recomputed by Quant).
+verbatim below. Exact laws are Fractions; power labels as in v2 §6.1 ([A2] local noncentral chi2), [A4] (normal
+approximation for df > 2000) was replaced by Quant's exact values (CoS 22:32 fix 2).
 
 ## 0. Common to every wave-2 entry (as v2 §0)
 - Observations fixed before data (R-DF-1 (a)): M = 5x10^8 for both families. Minimum outcomes per observation is 2
@@ -32,7 +33,7 @@ the L counts over the lumped cells.
 
 **Exact law.** For r equiprobable values: P(L >= k) = C(r, k) / r^k (choose k distinct values; one increasing
 order), so P(L = k) = C(r, k)/r^k - C(r, k+1)/r^(k+1), k = 1..r. weightedPick (p = 1/10, 3/10, 6/10):
-P(L >= 2) = p0p1 + p0p2 + p1p2 = 27/50, P(L >= 3) = p0p1p2 = 9/500, P(L >= 4) = 0. For r = 52! the formula is
+P(L >= 2) = p0p1 + p0p2 + p1p2 = 27/100, P(L >= 3) = p0p1p2 = 9/500, P(L >= 4) = 0. For r = 52! the formula is
 evaluated in BigInt (the law is within 1e-60 of the continuous 1/k! - 1/(k+1)! but the exact form is the one pinned).
 
 **Enumeration fixture.** All r^8 sequences for r in {2, 3, 4}: the first-run length frequencies equal the exact law
@@ -68,7 +69,9 @@ the large ranges; 52 for Lehmer-52, i.e. the first Lehmer digit).
 linear correlation coefficient of S1. For d = 2 the sticky alternative eps below is exactly the lag-1 correlation.
 
 **Table (M = 5e8 pairs):** cells | df | expected per cell | outcomes/obs | lambda80 | MDD80 eps: the detectable excess
-of P(same category at lag 1), q_ii = (1+eps)/d^2 with the off-diagonal lowered evenly [A2] ([A4] for df > 2000);
+of P(same category at lag 1), q_ii = (1+eps)/d^2 with the off-diagonal lowered evenly [A2]; the seven df > 2000 rows
+are Quant's exact values (WAVE2-CHECK-RESULT bccb51f1, Poisson mixture of central chi2 tails; the [A4] normal
+approximation is dropped);
 weightedPick: sticky Markov P(stay) = p_i + eps (1 - p_i).
 
 | Entry | Cells | df | E per cell | Outcomes/obs | lambda80 | MDD80 eps |
@@ -76,15 +79,15 @@ weightedPick: sticky Markov P(stay) = p_i + eps (1 - p_i).
 | serial/min-0-max-2 | d=2, 4 | 3 | 125000000.00 | 2 | 28.48 | 2.386e-04 |
 | serial/min-1-max-7 | d=6, 36 | 35 | 13888888.89 | 2 | 56.14 | 7.493e-04 |
 | serial/min-1-max-38 | d=37, 1369 | 1368 | 365230.09 | 2 | 261.56 | 4.340e-03 |
-| serial/min-1-max-53 | d=52, 2704 | 2703 | 184911.24 | 2 | 365.76 | 6.108e-03 |
-| serial/min-0-max-100 | d=100, 10000 | 9999 | 50000.00 | 2 | 683.28 | 1.163e-02 |
+| serial/min-1-max-53 | d=52, 2704 | 2703 | 184911.24 | 2 | 360.73 | 6.066e-03 |
+| serial/min-0-max-100 | d=100, 10000 | 9999 | 50000.00 | 2 | 678.00 | 1.159e-02 |
 | serial/min-0-max-2147483649 | d=3, 9 | 8 | 55555555.56 | 2 | 35.75 | 3.781e-04 |
-| serial/min-0-max-4294967296 | d=64, 4096 | 4095 | 122070.31 | 2 | 445.15 | 7.489e-03 |
+| serial/min-0-max-4294967296 | d=64, 4096 | 4095 | 122070.31 | 2 | 440.05 | 7.446e-03 |
 | serial/min-0-max-38 | d=38, 1444 | 1443 | 346260.39 | 2 | 268.17 | 4.455e-03 |
-| serial/min-0-max-54 | d=54, 2916 | 2915 | 171467.76 | 2 | 378.99 | 6.338e-03 |
-| serial/min-0-max-4294967297 | d=641, 410881 | 410880 | 1216.90 | 2 | 4261.71 | 7.386e-02 |
-| serial/min-0-max-281474976710656 | d=64, 4096 | 4095 | 122070.31 | 2 | 445.15 | 7.489e-03 |
-| serial/lehmer-52 | d=52, 2704 | 2703 | 184911.24 | 2 | 365.76 | 6.108e-03 |
+| serial/min-0-max-54 | d=54, 2916 | 2915 | 171467.76 | 2 | 373.95 | 6.296e-03 |
+| serial/min-0-max-4294967297 | d=641, 410881 | 410880 | 1216.90 | 2 | 4253.37 | 7.379e-02 |
+| serial/min-0-max-281474976710656 | d=64, 4096 | 4095 | 122070.31 | 2 | 440.05 | 7.446e-03 |
+| serial/lehmer-52 | d=52, 2704 | 2703 | 184911.24 | 2 | 360.73 | 6.066e-03 |
 | serial/weights-1-3-6 | 3x3 exact p_i p_j | 8 | 5000000 | 2 | 35.75 | 1.891e-04 (sticky e) |
 
 ## 3. CPO four-point test (df-design-v2 §6.4), as I read it (CPO to rule)
@@ -102,7 +105,7 @@ weightedPick: sticky Markov P(stay) = p_i + eps (1 - p_i).
   not tested (K holds one runs entry per config; v1 option U).
 - **L-W2-3 (serial, coarse d):** for [0,2^31+1) (d = 3), [0,2^32) and [0,2^48) (d = 64) only the top bits enter the
   category: low-bit lag-1 dependence is invisible (same as wave-1 flag P-1).
-- **L-W2-4 (serial, d = 641):** 410 881 cells; MDD80 eps = 7.4% is weak ([A4]). d must divide r = 641 x 6700417, so
+- **L-W2-4 (serial, d = 641):** 410 881 cells; MDD80 eps = 7.379% (exact) is weak; accepted and named in the report (CoS 22:32). d must divide r = 641 x 6700417, so
   the only other choice is d = 1 (useless) or 6700417 (cells >> M). Quant/CPO may prefer accepting the weak power or
   a different binning (would need a non-equal-p exact law: stated as an option, not designed).
 - **Q-W2-1 (open, for HoQ):** both families use M = 5e8 observations under R-DF-1 (a). Runs consume about 1.12-1.36e9
