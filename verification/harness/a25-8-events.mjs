@@ -13,7 +13,7 @@ export const KINDS = Object.freeze(['hb', 'commit', 'finding', 'hold', 'hold-con
   'session', 'session-end', 'spawn', 'part-done', 'discard', 'wal-delete', 'wal-torn-tail', 'gen-fallback', 'replay-start',
   'replay-end', 'operator-stop-ack', 'events-tail-dropped', 'tk-sample',
   // round 3 (r2 D1 K1/K2): the signed record that the K-b key file was destroyed after composition and the final verify.
-  'key-destroyed']);
+  'key-destroyed', 'key-destroy-intent']);
 const DOM = Buffer.from('A25-8 events v1', 'latin1');
 const DOM_GEN = Buffer.from('A25-8 events v1 genesis', 'latin1');
 export class EventsError extends Error { constructor(why) { super(`EVENTS ${why}`); this.why = why; } }

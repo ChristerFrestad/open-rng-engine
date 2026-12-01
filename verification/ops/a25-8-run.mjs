@@ -13,6 +13,9 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STOP_REASONS } from '../harness/a25-8-stop-decision.mjs';
 import { eventsView } from './a25-8-resume-watchdog.mjs';
+import { closeOutState, keyFileState } from './a25-8-closeout.mjs';
+// The K-b key path (same as a25-8-key.mjs keyPath; that module is loaded lazily with the grant).
+export const keyPathOf = (runDir, run_id) => join(runDir, 'keys', `${run_id}.key`);
 
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
@@ -99,7 +102,17 @@ export async function startOrResume(o, deps = null) {
     mkdirSync(join(o.runDir, 'run'), { recursive: true, mode: 0o700 });
     let key;
     if (o.cmd === 'start') { key = d.drawKey(g); d.writeKey(o.runDir, plan.run_id, key); writeFileSync(runConfigPath(o.runDir), JSON.stringify(cfg), { flag: 'wx', mode: 0o600 }); }
-    else key = d.readKey(o.runDir, plan.run_id); // resume never draws
+    else {
+      // TKL-5 + L-R4-1: a keyless close-out check before any key read. A finalized run (signed, or intent + unsigned
+      // marker, which is written here when due) has nothing to do; a named state is a keyless HOLD, never a raw ENOENT.
+      const co = closeOutState(o.runDir, keyPathOf(o.runDir, plan.run_id));
+      if (co.state === 'finalized') {
+        const cp = join(o.runDir, 'run', 'composition.json');
+        return { status: 'complete', finalized: true, key_destroyed: true, close_out: co.form, ...(co.observed ? { observed: co.observed } : {}), composition_sha256: createHash('sha256').update(readFileSync(cp)).digest('hex') };
+      }
+      if (co.state === 'hold') return { status: 'hold', why: co.why, detail: co.detail ?? null, keyless: true };
+      key = d.readKey(o.runDir, plan.run_id); // resume never draws
+    }
     try {
       const b = d.bind(plan, o.runDir);
       let ctxRef = null;
@@ -109,11 +122,19 @@ export async function startOrResume(o, deps = null) {
       // is finalized by the next resume. The composition write is idempotent: an existing composition.json must be
       // byte-identical to the recomputed one (else the finalize throws: HOLD finalize-failed); a new one is written to a
       // temp file, fsynced and linked into place (never overwritten).
-      const finalize = async () => {
-        const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
-        const comp = Buffer.from(JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }])) }));
-        writeCompositionOnce(join(o.runDir, 'run', 'composition.json'), comp);
-        return { key_destroyed: d.destroyKey(o.runDir, plan.run_id), composition_sha256: createHash('sha256').update(comp).digest('hex') };
+      // TKL-5 (CoS 00:22): the finalize steps, run by the supervisor in order: compose -> (signed intent) -> destroy
+      // -> (signed key-destroyed). d.finalizeStep is a test-only kill point (absent in prodDeps).
+      const compPath = join(o.runDir, 'run', 'composition.json');
+      const finalize = {
+        compose: async () => {
+          const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
+          const comp = Buffer.from(JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }])) }));
+          writeCompositionOnce(compPath, comp);
+          return { composition_sha256: createHash('sha256').update(comp).digest('hex') };
+        },
+        keyId: () => { const ks = keyFileState(keyPathOf(o.runDir, plan.run_id)); if (ks.state !== 'intact') throw new Error(`key file ${ks.state}${ks.nlink > 1 ? ` (${ks.nlink} hard links)` : ''} before the intent`); return { dev: ks.dev, ino: ks.ino }; },
+        destroy: (onStep) => d.destroyKey(o.runDir, plan.run_id, onStep),
+        step: (p) => d.finalizeStep?.(p),
       };
       let r;
       try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize, onCtx: (c) => { ctxRef = c; } }); }

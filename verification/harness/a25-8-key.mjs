@@ -64,7 +64,8 @@ export function readKeyFile(runParent, run_id) {
 // regular 32-byte file of this uid, a symlink, or one with another hard link (nlink > 1: the bytes would survive
 // under the other name) is refused (KeyError; the finalize session then HOLDs finalize-failed). Residual: on a
 // journaling/CoW filesystem or SSD the old blocks may survive the overwrite; the overwrite is best effort only.
-export function destroyKeyFile(runParent, run_id) {
+// TKL-5: onStep('zeroed') is called after the overwrite + fsync and before the unlink (a test kill point).
+export function destroyKeyFile(runParent, run_id, onStep = null) {
   const p = keyPath(runParent, run_id); const dir = join(runParent, 'keys');
   if (!existsSync(p)) return true;
   checkDir(dir);
@@ -78,6 +79,7 @@ export function destroyKeyFile(runParent, run_id) {
     if (f.ino !== st.ino || f.dev !== st.dev || f.nlink !== 1) throw new KeyError(1, 'destroy refused: key file changed under us');
     writeSync(fd, Buffer.alloc(KEY_BYTES), 0, KEY_BYTES, 0); fsyncSync(fd);
   } finally { closeSync(fd); }
+  onStep?.('zeroed');
   unlinkSync(p); fsyncDir(dir);
   return !existsSync(p);
 }

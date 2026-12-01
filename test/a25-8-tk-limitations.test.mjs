@@ -17,3 +17,7 @@ test('L-R3-3: the own cgroup node is not writable by this uid here, so no per-ru
   let writable = true; try { accessSync(dir, constants.W_OK); } catch { writable = false; }
   if (process.getuid() !== 0 && statSync(dir).uid !== process.getuid()) assert.equal(writable, false, `${dir} writable: an own leaf would be possible; update TKL-2`);
 });
+test('TKL-5 row names the intent ordering and the unsigned marker', () => {
+  const row = doc.split('\n').find((l) => l.startsWith('| TKL-5 (M-C) |'));
+  for (const w of ['key-destroy-intent', 'intent_ref', 'key-destroyed.unsigned.json', 'chain head', 'UNSIGNED']) assert.ok(row.includes(w), w);
+});

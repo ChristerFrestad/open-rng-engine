@@ -29,6 +29,8 @@ import { expectedWalks } from './run-plan.mjs';
 
 export const SEAM_FNS = Object.freeze(['readBootId', 'readBtime', 'monoNs', 'wallMs', 'fsync', 'spawnPart', 'oomKillDelta', 'oomKillCount', 'rss', 'heap']);
 export const HOOK_POINTS = Object.freeze(['batch-start', 'before-fill', 'before-fsync', 'after-fsync', 'hb', 'seg-final', 'stop']);
+// TKL-5 (CoS 00:22): the finalize steps, in order; cx.finalize.step(point) is called after each (a test kill point).
+export const FINALIZE_STEPS = Object.freeze(['composed', 'intent', 'zeroed', 'unlinked', 'signed']);
 // e5.4 constants (pinned, in plan_digest) and the r5 G3 hb interval (M-A8-66: 600 s is a mutant).
 export const TIMING = Object.freeze({ tick_s: 5, watch_w_s: 300, gap_g_s: 600, slack_s: 30, back_s: 1, hb_interval_s: 60 });
 // M-1 (CONTROL-RESULT 88c9bb3b; CoS 2026-12-01 20:45): a boot-id-change resume is admissible only if the previous
@@ -117,7 +119,7 @@ const partKey = (sid, j) => `${sid}/${j}`;
 // Returns { lines, head: { prevTag, seq }, dropped }. The common verified prefix of local and mirror is the log; a
 // line present in only one copy was never acted on (G-N1: act only after both syncs), so it is dropped and counted.
 export function readLog(mac, L, run_id, plan_digest, io) {
-  const lines = []; let start = null; let dropped = 0; let s = 1;
+  const lines = []; const tags = []; let start = null; let dropped = 0; let s = 1;
   for (; io.exists(L.events(s)); s++) {
     const parse = (buf) => {
       const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n') + 1;
@@ -134,11 +136,13 @@ export function readLog(mac, L, run_id, plan_digest, io) {
     lines.push(...common.slice(0, n));
     // re-derive the head tag of the common prefix
     const pt = start ?? { prevTag: eventsGenesis(mac, { run_id, plan_digest }), seq: 0 };
-    const srcBuf = io.read(L.events(s)).toString('utf8').split('\n').slice(0, n).map((l) => `${l}\n`).join('');
+    const srcLines = io.read(L.events(s)).toString('utf8').split('\n').slice(0, n);
+    for (const l of srcLines) tags.push(l.slice(l.lastIndexOf('\t') + 1)); // verified below (TKL-5 intent_ref)
+    const srcBuf = srcLines.map((l) => `${l}\n`).join('');
     const vv = verifyEvents(mac, Buffer.from(srcBuf, 'utf8'), { run_id, plan_digest, start: pt });
     start = { prevTag: vv.headTag, seq: pt.seq + n };
   }
-  return { lines, head: start, dropped, nextSession: s };
+  return { lines, tags, head: start, dropped, nextSession: s };
 }
 
 // ---------------- run state from the log (no outcome-derived field is read: CB6) ----------------
@@ -157,6 +161,7 @@ export function logState(lines) {
       case 'hold': st.holds.push(o); break;
       case 'sup-exit': st.supExit = true; break;
       case 'key-destroyed': st.keyDestroyed = true; break;
+      case 'key-destroy-intent': st.intent = o; break;
       case 'hold-for-review': st.hfr = { seqs: [...(st.hfr?.seqs ?? []), ...o.clock_gap_seqs] }; break;
       case 'hold-for-review-lift': st.hfr = null; st.lifts.push(o); break;
       case 'clock-gap': st.gapSeqs.push(o.seq); for (const k of o.parts) st.c3.set(k, (st.c3.get(k) ?? 0) + 1); break;
@@ -239,18 +244,47 @@ async function sessionBody(cx) {
   const closeAll = () => { try { evLocal.close(); evMirror.close(); } catch { /* closing */ } jr.close?.(); };
   try {
     if (log.dropped) emit({ kind: 'events-tail-dropped', count: log.dropped });
-    // K1/K2 (round 3): a complete run is finalized once: cx.finalize() composes, runs the final verify and unlinks the
-    // K-b file; then the MACed key-destroyed line is written (the key is still in memory to MAC it) and the session ends.
-    if (ls.complete && typeof cx.finalize === 'function' && !ls.keyDestroyed) {
+    // K1/K2 (round 3) + TKL-5 (CoS 00:22): a complete run is finalized once, in this order:
+    //   compose (final verify, composition.json once) -> MACed key-destroy-intent {key_commit, composition_sha256, key
+    //   dev/ino}, fsynced local + mirror -> zero-overwrite + fsync, unlink + dir fsync -> MACed key-destroyed with
+    //   intent_ref {seq, tag} (the key is still in memory to MAC it) -> session-end finalized.
+    // A resume that finds the intent with the key file intact (the CLI's keyless pre-check) redoes the destroy and
+    // signs key-destroyed against the existing intent; the composition must equal the intent's. Key gone after the
+    // intent: the CLI writes the unsigned marker (verification/ops/a25-8-closeout.mjs) and never opens a session.
+    if (ls.complete && cx.finalize && !ls.keyDestroyed) {
+      const fin = cx.finalize;
+      if (typeof fin.compose !== 'function' || typeof fin.destroy !== 'function' || typeof fin.keyId !== 'function') throw new TypeError('supervisor: finalize must be { compose, keyId, destroy }');
+      const step = (p) => fin.step?.(p);
       emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), oom_kill_count: oomCount(seams), cause: 'finalize', t_wall_ms: seams.wallMs() });
       // M-C (CoS 23:35): a thrown finalize is a HOLD finalize-failed with its cause (never a sup-exit); the finalize
       // branch runs before the sticky-hold check, so every later resume retries it once the operator fixed the cause.
-      let f = null, why = null;
-      try { f = await cx.finalize(); } catch (e) { why = String(e && e.message || e).slice(0, 200); }
-      if (!f || f.key_destroyed !== true || typeof f.composition_sha256 !== 'string') { holdRun(ctx, 'finalize-failed', why ? { why } : {}); emit({ kind: 'session-end', reason: 'hold' }); return { status: 'hold', why: 'finalize-failed', session }; }
-      emit({ kind: 'key-destroyed', key_commit: cx.kc, composition_sha256: f.composition_sha256, t_wall_ms: seams.wallMs() });
+      let comp = null;
+      try {
+        comp = await fin.compose();
+        if (!comp || typeof comp.composition_sha256 !== 'string') throw new Error('compose returned no composition');
+        step('composed');
+        let intent;
+        if (ls.intent) {
+          if (ls.intent.composition_sha256 !== comp.composition_sha256) throw new Error('composition differs from the signed key-destroy-intent');
+          if (ls.intent.key_commit !== cx.kc) throw new Error('key differs from the signed key-destroy-intent');
+          const i = log.lines.indexOf(ls.intent);
+          intent = { seq: ls.intent.seq, tag: log.tags[i] };
+        } else {
+          const id = fin.keyId();
+          const o = emit({ kind: 'key-destroy-intent', key_commit: cx.kc, composition_sha256: comp.composition_sha256, key_dev: id.dev, key_ino: id.ino, t_wall_ms: seams.wallMs() });
+          intent = { seq: o.seq, tag: sup.eventsState.prevTag.toString('hex') };
+        }
+        step('intent');
+        if (fin.destroy((p) => step(p)) !== true) throw new Error('key not destroyed');
+        step('unlinked');
+        emit({ kind: 'key-destroyed', key_commit: cx.kc, composition_sha256: comp.composition_sha256, intent_ref: intent, t_wall_ms: seams.wallMs() });
+      } catch (e) {
+        holdRun(ctx, 'finalize-failed', { why: String(e && e.message || e).slice(0, 200) }); emit({ kind: 'session-end', reason: 'hold' });
+        return { status: 'hold', why: 'finalize-failed', session };
+      }
+      step('signed');
       emit({ kind: 'session-end', reason: 'finalized' });
-      return { status: 'finalized', session, composition_sha256: f.composition_sha256 };
+      return { status: 'finalized', session, composition_sha256: comp.composition_sha256 };
     }
     if (ls.complete) { emit({ kind: 'refused', why: 'run-complete' }); return { status: 'refused', why: 'complete', session }; }
     // T-RES: resume during HOLD (or after a sup-exit, a 97 halt or a FINDING) starts nothing.

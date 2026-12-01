@@ -88,7 +88,7 @@ test('K1/K2: a failed finalize (key not destroyed) is a HOLD, never a key-destro
   const d = mkdtempSync(join(SCR, 'f-')); const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 });
   const o = { plan, runDir: join(d, 'rd'), mirrorDir: join(d, 'm'), key: E.KEY, grant: E.grantView(), binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, tickMs: 20, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) };
   assert.equal((await SUP.runSession(o)).status, 'complete');
-  const f = await SUP.runSession({ ...o, finalize: async () => ({ key_destroyed: false, composition_sha256: 'x' }) });
+  const f = await SUP.runSession({ ...o, finalize: { compose: async () => ({ composition_sha256: 'x' }), keyId: () => ({ dev: 1, ino: 1 }), destroy: () => false } });
   assert.equal(f.status, 'hold');
   const ev = readdirSync(join(o.runDir, 'run')).filter((x) => x.startsWith('EVENTS.s')).flatMap((x) => readFileSync(join(o.runDir, 'run', x), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l.split('\t')[0]));
   assert.ok(!ev.some((x) => x.kind === 'key-destroyed')); assert.ok(ev.some((x) => x.kind === 'finding' && x.cause === 'finalize-failed'));
