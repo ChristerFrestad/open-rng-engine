@@ -1,6 +1,6 @@
 // A25-8 I3 production seams (A25-8-TK-SPLIT-INTERFACES-draft 1db8038e). The ONLY module that reads boot_id, btime,
 // the clocks, RSS and heap. The supervisor receives these as a parameter; tests pass their own object (T-PM: this
-// module reads only /proc/sys/kernel/random/boot_id, /proc/stat, /proc/self/status and the cgroup memory.events; no env, argv or global).
+// module reads only /proc/sys/kernel/random/boot_id, /proc/stat, /proc/self/status, /proc/self/cgroup and the run's cgroup memory.events; no env, argv or global).
 // spawnPart and oomKillDelta are bound by the supervisor's caller (launcher realSpawnPart; cgroup memory.events).
 import { readFileSync, fsyncSync, fdatasyncSync } from 'node:fs';
 import { getHeapStatistics } from 'node:v8';
@@ -24,8 +24,22 @@ export function heap() { const h = getHeapStatistics(); return { used_heap_size:
 // oom_kill counter of the run's cgroup (memory.events). CoS ruling 20:53: unknown never counts as zero. A missing or
 // unreadable file, or a counter that cannot be parsed, gives null, which stopDecision treats as a HOLD
 // (oom-kill-increase: not an integer 0). The baseline is read at bind time; delta = now - baseline.
-export function oomKillCounter(path = '/sys/fs/cgroup/memory.events') {
-  const read = () => { try { const m = /^oom_kill (\d+)$/m.exec(readFileSync(path, 'utf8')); return m ? Number(m[1]) : null; } catch { return null; } };
+// M-A (CoS 21:55): the path is the process's own cgroup-v2 node from /proc/self/cgroup ("0::<path>"), not the
+// root's /sys/fs/cgroup/memory.events. No unique "0::" line (cgroup v1 or hybrid), a relative or ".." path, or an
+// unreadable /proc/self/cgroup gives null (fail closed).
+export function cgroupMemoryEventsPath(cgroupText) {
+  if (typeof cgroupText !== 'string') return null;
+  const v2 = cgroupText.split('\n').filter((l) => l.startsWith('0::'));
+  if (v2.length !== 1) return null;
+  const p = v2[0].slice(3).trim();
+  if (!p.startsWith('/') || p.split('/').includes('..') || /[\0\s]/.test(p)) return null;
+  return p === '/' ? '/sys/fs/cgroup/memory.events' : `/sys/fs/cgroup${p}/memory.events`;
+}
+export function ownMemoryEventsPath(read = (f) => readFileSync(f, 'utf8')) {
+  try { return cgroupMemoryEventsPath(read('/proc/self/cgroup')); } catch { return null; }
+}
+export function oomKillCounter(path = ownMemoryEventsPath()) {
+  const read = () => { if (path === null) return null; try { const m = /^oom_kill (\d+)$/m.exec(readFileSync(path, 'utf8')); return m ? Number(m[1]) : null; } catch { return null; } };
   const base = read();
   return () => { const now = read(); return base === null || now === null ? null : now - base; };
 }
