@@ -79,7 +79,9 @@ for (const [id, a, b] of [
 
 test('T-K stop rule is exposure-only: it takes no outcome or k_ref, and runTk never reads k_ref', () => {
   const rep = TK.tkReport({});
-  assert.deepEqual(rep.unreachable, ['randomInt/1:wal_bytes', 'weightedPick/1:wal_bytes'], 'structural: fill 2 < 3 consecutive WAL-on segments (B-14, open for HoQ)');
+  assert.deepEqual(rep.unreachable, [], 'O-4: the fill-2 entries have an N/A wal_bytes row, not an unreachable one');
+  assert.equal(rep.entries['randomInt/1'].wal_bytes.status, 'N/A'); assert.equal(rep.entries['weightedPick/1'].wal_bytes.status, 'N/A');
+  assert.equal(rep.entries['sample/1'].wal_bytes.status, 'HOLD', 'only the two ruled entries are N/A');
   assert.equal(TK.stopRule({ H_measured: 715.8, report: { pass: true } }), 'continue');
   assert.equal(TK.stopRule({ H_measured: 715.9, report: { pass: false } }), 'continue');
   assert.equal(TK.stopRule({ H_measured: 715.9, report: { pass: true } }), 'stop');
@@ -100,9 +102,23 @@ function fakeExec(hPer, { review = () => false } = {}) {
   };
 }
 const NO_FILL2 = TK.TK_ENTRIES.filter((e) => e.fill >= 3);
-test('T-K orchestration: the frozen sizing leaves wal_bytes unreachable for fill < 3 entries: HOLD at >= 715.9 ph, not PASS (B-14)', async () => {
+test('O-4: the frozen sizing completes COUNT with wal_bytes N/A for randomInt/1 and weightedPick/1, reporting the measured two-segment peak', async () => {
   const r = await TK.runTk({ kTests: E.K, runExecution: fakeExec(3) });
-  assert.equal(r.status, 'HOLD'); assert.match(r.why, /randomInt\/1:wal_bytes, weightedPick\/1:wal_bytes/); assert.ok(r.H >= 715.9);
+  assert.equal(r.status, 'COUNT-DONE', r.why); assert.ok(r.H >= 715.9);
+  for (const k of TK.O4_NA_WAL_BYTES) { const w = r.report.entries[k].wal_bytes; assert.equal(w.status, 'N/A'); assert.ok(w.n_two_segment >= 1); assert.equal(w.peak_two_segment_bytes, 10); }
+  assert.equal(r.report.entries['sample/1'].wal_bytes.status, 'PASS');
+});
+test('M-2: the pre-start check refuses an unmeetable row before any execution; the frozen sizing passes it', async () => {
+  const tk = TK.buildTkPlan({ kTests: E.K });
+  const ok = TK.preflight(tk, TK.TK_ENTRIES, TK.injList({ kTests: E.K }));
+  assert.equal(ok.ok, true, ok.refused.join(','));
+  const bad = TK.TK_ENTRIES.map((e) => (e.key === 'sample/1' ? { ...e, fill: 2 } : e)); // 3 consecutive WAL-on segments never reachable
+  let ran = 0;
+  const r = await TK.runTk({ kTests: E.K, entries: bad, runExecution: async () => { ran += 1; throw new Error('must not run'); } });
+  assert.equal(r.status, 'REFUSED'); assert.match(r.why, /sample\/1:wal_bytes/); assert.equal(ran, 0);
+  const few = TK.TK_ENTRIES.map((e) => (e.key === 'shuffle-52/1' ? { ...e, grid: 8 } : e));
+  assert.match((await TK.runTk({ kTests: E.K, entries: few, runExecution: async () => { ran += 1; } })).why, /shuffle-52\/1:overhead/); assert.equal(ran, 0);
+  assert.deepEqual(TK.preflight(tk, TK.TK_ENTRIES, []).refused, ['INJ:replay 0 classes, 0 offsets']);
 });
 test('T-K orchestration: stops at >= 715.9 ph with n_min met; a short plan gets whole extra fill rounds; a review pair is re-run', async () => {
   const run = (o) => TK.runTk({ kTests: E.K, ...o, entries: NO_FILL2 });

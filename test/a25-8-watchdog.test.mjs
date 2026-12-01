@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as E from './fixtures/a25-8-sup-env.mjs';
-import { runSession } from '../verification/harness/a25-8-supervisor.mjs';
-import { decide, wake, eventsView, resumeCommand, parseArgs as wdArgs, AUTO_RESUME_CAP, MARKER } from '../verification/ops/a25-8-resume-watchdog.mjs';
+import { runSession, M1_MARGIN_S } from '../verification/harness/a25-8-supervisor.mjs';
+import { decide, wake, eventsView, resumeCommand, parseArgs as wdArgs, AUTO_RESUME_CAP, MARKER, pidAlive } from '../verification/ops/a25-8-resume-watchdog.mjs';
 import { parseArgs, requestStop, requestLift, status, startOrResume } from '../verification/ops/a25-8-run.mjs';
 
 const SCR = join(E.ROOT, 'test-scratch-a25-8-wd');
@@ -22,7 +22,8 @@ async function crashed(d) {
     const i = lines.findIndex((l) => l.startsWith('{"seq":2,')); writeFileSync(f, `${lines.slice(0, i + 1).join('\n')}\n`);
   }
 }
-const seams = (boot, spawned, alive = () => false) => ({ readBootId: () => boot, pidAlive: alive, spawnDetached: (argv) => spawned.push(argv) });
+const NOW_S = () => Math.floor(Date.now() / 1000);
+const seams = (boot, spawned, alive = () => false, btime = NOW_S) => ({ readBootId: () => boot, readBtime: btime, pidAlive: alive, spawnDetached: (argv) => spawned.push(argv) });
 
 test('watchdog: a boot_id change after an unfinished session launches one resume at lowest priority; once per boot', async () => {
   const d = mkdtempSync(join(SCR, 'w-')); await crashed(d);
@@ -53,15 +54,34 @@ test('watchdog: no launch on the same boot, while the supervisor is alive, after
 });
 
 test('watchdog: the automatic resume cap (REBOOT_CAP) stops further launches', () => {
-  const v = { sessions: 3, complete: false, terminal: null, operatorStopped: false, lastSessionBoot: 'b5' };
+  const v = { sessions: 3, complete: false, terminal: null, operatorStopped: false, lastSessionBoot: 'b5', lastWallMs: 1e12 };
   const boots = Array.from({ length: AUTO_RESUME_CAP }, (_, i) => `b${i + 1}`);
-  assert.equal(decide({ bootNow: 'b9', view: v, lock: null, pidAlive: () => false, marker: { boots } }).why, 'auto-resume-cap');
-  assert.equal(decide({ bootNow: 'b9', view: v, lock: null, pidAlive: () => false, marker: { boots: boots.slice(1) } }).act, true);
+  assert.equal(decide({ bootNow: 'b9', view: v, lock: null, pidAlive: () => false, marker: { boots }, btimeS: 1e9 }).why, 'auto-resume-cap');
+  assert.equal(decide({ bootNow: 'b9', view: v, lock: null, pidAlive: () => false, marker: { boots: boots.slice(1) }, btimeS: 1e9 }).act, true);
+});
+
+test('M-1: no auto-resume when the last heartbeat is older than the new boot btime minus the margin (HOLD), or unknown', async () => {
+  const d = mkdtempSync(join(SCR, 'w-')); await crashed(d); const sp = [];
+  const late = () => NOW_S() + M1_MARGIN_S + 120; // the box booted long after the supervisor's last wall stamp
+  assert.equal(wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: seams('boot-2', sp, () => false, late) }).why, 'hold-death-before-reboot');
+  assert.equal(wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: seams('boot-2', sp, () => false, () => null) }).why, 'hold-death-before-reboot');
+  const edge = () => NOW_S() + M1_MARGIN_S - 30; // inside the margin: admitted
+  assert.equal(wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: seams('boot-2', sp, () => false, edge) }).act, true);
+  const v = { sessions: 1, complete: false, terminal: null, operatorStopped: false, lastSessionBoot: 'b1', lastWallMs: null };
+  assert.equal(decide({ bootNow: 'b2', btimeS: 1e9, view: v, lock: null, pidAlive: () => false, marker: null }).why, 'hold-death-before-reboot');
+  assert.equal(sp.length, 1);
+});
+
+test('L-2 (watchdog): a lock whose pid answers EPERM is alive', async () => {
+  const d = mkdtempSync(join(SCR, 'w-')); await crashed(d); const sp = [];
+  writeFileSync(join(d, 'run', 'run', 'LOCK'), JSON.stringify({ pid: 1, boot_id: 'boot-2' })); // pid 1: kill(1, 0) is EPERM for a non-root uid
+  assert.equal(pidAlive(1), true); assert.equal(pidAlive(2 ** 22 + 7), false);
+  assert.equal(wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: seams('boot-2', sp, pidAlive) }).why, 'supervisor-alive');
 });
 
 test('watchdog: the marker is written before the launch (a launch that throws is not retried on that boot)', async () => {
   const d = mkdtempSync(join(SCR, 'w-')); await crashed(d);
-  assert.throws(() => wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: { readBootId: () => 'boot-3', pidAlive: () => false, spawnDetached: () => { throw new Error('exec failed'); } } }));
+  assert.throws(() => wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: { readBootId: () => 'boot-3', readBtime: NOW_S, pidAlive: () => false, spawnDetached: () => { throw new Error('exec failed'); } } }));
   assert.equal(wake({ runDir: join(d, 'run'), cpus: '0', cli: '/x', seams: seams('boot-3', []) }).why, 'already-resumed-this-boot');
 });
 

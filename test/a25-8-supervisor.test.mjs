@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as E from './fixtures/a25-8-sup-env.mjs';
-import { runSession, readFinalState, splitSegments, checkSeams } from '../verification/harness/a25-8-supervisor.mjs';
+import { runSession, readFinalState, splitSegments, checkSeams, restorePayload, M1_MARGIN_S } from '../verification/harness/a25-8-supervisor.mjs';
 import { verifyEvents, eventsGenesis } from '../verification/harness/a25-8-events.mjs';
 import { splitKey, macFn } from '../verification/harness/a25-8-ckpt.mjs';
 
@@ -189,6 +189,50 @@ test('A25-8 T-RES: a second session while the first holds the lock is refused', 
   const [a, b] = await Promise.all([mk(), mk()]);
   const st = [a.status, b.status].sort();
   assert.deepEqual(st, ['complete', 'refused']);
+});
+
+test('M-1: a boot_id-change resume HOLDs when the last wall stamp is older than the new btime minus the margin', () => {
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', n: 3 } });
+  assert.equal(a.signal, 'SIGKILL');
+  r.reboot('boot-2');
+  const late = Math.floor(Date.now() / 1000) + M1_MARGIN_S + 600; // the new boot is long after the supervisor's last stamp
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, btime: late });
+  assert.equal(b.out?.status, 'hold', JSON.stringify(b.out) + b.stderr);
+  assert.ok(events(r.runDir).some((o) => o.kind === 'finding' && o.cause === 'death-before-reboot'), 'FINDING names the M-1 cause');
+  r.reboot('boot-3');
+  assert.equal(drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN }).out?.status, 'hold', 'sticky');
+});
+
+test('M-1: a boot_id-change resume inside the margin is admitted (the btime edge)', () => {
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', n: 3 } });
+  assert.equal(a.signal, 'SIGKILL');
+  r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, btime: Math.floor(Date.now() / 1000) + M1_MARGIN_S - 60 });
+  assert.equal(b.out?.status, 'complete', JSON.stringify(b.out) + b.stderr);
+});
+
+test('L-2: a lock whose pid answers kill(pid, 0) with EPERM is alive (refused); a stale lock is taken over once', async () => {
+  const d = tmp(); const plan = E.a8Plan(PLAN);
+  const mk = () => runSession({ plan, runDir: join(d, 'run'), mirrorDir: join(d, 'run', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding, tickMs: 20,
+    seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) });
+  mkdirSync(join(d, 'run', 'run'), { recursive: true });
+  writeFileSync(join(d, 'run', 'run', 'LOCK'), JSON.stringify({ pid: 1, boot_id: 'boot-1' })); // pid 1 under another uid: EPERM
+  const a = await mk(); assert.equal(a.status, 'refused'); assert.equal(a.why, 'alive');
+  writeFileSync(join(d, 'run', 'run', 'LOCK'), JSON.stringify({ pid: 2 ** 22 + 7, boot_id: 'boot-1' })); // no such pid: stale
+  const [b, c] = await Promise.all([mk(), mk()]);
+  assert.deepEqual([b.status, c.status].sort(), ['complete', 'refused']);
+  assert.deepEqual(readdirSync(join(d, 'run', 'run')).filter((f) => f.startsWith('LOCK')), [], 'no lock or take-over file left behind');
+});
+
+test('L-4: resume needs the payload prefix (exists, length >= k*outcome_bytes); longer is truncated, never zero-extended', () => {
+  const d = tmp(); const f = join(d, 'p.payload');
+  assert.equal(restorePayload(f, 0), null, 'nothing checkpointed: a missing file is fine');
+  assert.match(restorePayload(f, 8), /payload-short -1 < 8/);
+  writeFileSync(f, Buffer.alloc(5, 7)); assert.match(restorePayload(f, 8), /payload-short 5 < 8/);
+  assert.equal(readFileSync(f).length, 5, 'a short file is not padded');
+  writeFileSync(f, Buffer.alloc(12, 7)); assert.equal(restorePayload(f, 8), null); assert.deepEqual(readFileSync(f), Buffer.alloc(8, 7));
 });
 
 test('A25-8 T-PM: the supervisor reads no env, argv, global, clock or /proc directly', () => {

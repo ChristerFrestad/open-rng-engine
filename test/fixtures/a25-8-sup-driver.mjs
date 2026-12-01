@@ -15,5 +15,5 @@ const oomFile = cfg.oomFile ?? null;
 process.on('SIGTERM', () => { const code = ctxRef ? supervisorSigterm(ctxRef) : null; if (code === null) { process.removeAllListeners('SIGTERM'); process.kill(process.pid, 'SIGTERM'); } else process.exit(code); });
 const r = await runSession({ plan, runDir: cfg.runDir, mirrorDir: `${cfg.runDir}/mirror`, key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: cfg.binding ?? E.binding, tickMs: cfg.tickMs ?? 20,
   onCtx: (c) => { ctxRef = c; },
-  seams: E.seams({ boot: () => readFileSync(cfg.bootFile, 'utf8').trim(), spawnPart: E.fakeSpawnPart(plan.run_id, { seed: cfg.seed ?? 's', faults: cfg.faults ?? {} }), hook, oom: () => (oomFile && existsSync(oomFile) ? 1 : 0) }) });
+  seams: E.seams({ boot: () => readFileSync(cfg.bootFile, 'utf8').trim(), spawnPart: E.fakeSpawnPart(plan.run_id, { seed: cfg.seed ?? 's', faults: cfg.faults ?? {} }), hook, ...(cfg.btime ? { btime: cfg.btime } : {}), oom: () => (oomFile && existsSync(oomFile) ? 1 : 0) }) });
 process.stdout.write(JSON.stringify({ status: r.status, why: r.why ?? null, session: r.session }));

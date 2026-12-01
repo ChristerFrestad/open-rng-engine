@@ -15,7 +15,7 @@
 // JOURNAL line, EVENTS commit, mirror copy, then gen-2 and the WAL before gen-1's coverage are deleted (r8 §6).
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { truncateSync, linkSync, unlinkSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { truncateSync, linkSync, unlinkSync, writeFileSync, readFileSync, existsSync, renameSync, statSync } from 'node:fs';
 import { validatePlan, memoryGate, hbGuardFields } from './a25-8-plan.mjs';
 import { createEvents, eventsGenesis, verifyEvents, EventsError } from './a25-8-events.mjs';
 import { walCommitThenIngest, verifyChain, genesisTag, headCheck, replay, WalError } from './a25-8-wal.mjs';
@@ -31,6 +31,10 @@ export const SEAM_FNS = Object.freeze(['readBootId', 'readBtime', 'monoNs', 'wal
 export const HOOK_POINTS = Object.freeze(['batch-start', 'before-fill', 'before-fsync', 'after-fsync', 'hb', 'seg-final', 'stop']);
 // e5.4 constants (pinned, in plan_digest) and the r5 G3 hb interval (M-A8-66: 600 s is a mutant).
 export const TIMING = Object.freeze({ tick_s: 5, watch_w_s: 300, gap_g_s: 600, slack_s: 30, back_s: 1, hb_interval_s: 60 });
+// M-1 (CONTROL-RESULT 88c9bb3b; CoS 2026-12-01 20:45): a boot-id-change resume is admissible only if the previous
+// session's last MACed wall stamp (hb, session, resume) is newer than the new boot's btime minus this margin
+// (2 hb intervals + SLACK = 150 s): a supervisor that died long before the reboot is not a reboot death. Build note B-20.
+export const M1_MARGIN_S = 2 * 60 + 30;
 export const C3_CAP = 4; // e5.4 P2: the 4th clock-gap line in one part sets HOLD-FOR-REVIEW
 const NS = 1000000000n;
 
@@ -144,7 +148,7 @@ export function logState(lines) {
   let cur = null;
   for (const o of lines) {
     switch (o.kind) {
-      case 'session': case 'resume': cur = { session: o.session, pid: o.pid, boot_id: o.boot_id, ended: null, inflight: new Set(), lastLine: o }; st.sessions.push(cur); st.replayOpen = false; break;
+      case 'session': case 'resume': cur = { session: o.session, pid: o.pid, boot_id: o.boot_id, ended: null, inflight: new Set(), lastLine: o, lastWallMs: null }; st.sessions.push(cur); st.replayOpen = false; break;
       case 'session-end': if (cur) cur.ended = o.reason; if (o.reason === 'complete') st.complete = true; break;
       case 'spawn': st.spawns.set(partKey(o.stream, o.part), o); cur?.inflight.add(partKey(o.stream, o.part)); break;
       case 'commit': st.commits.set(partKey(o.stream, o.part), o); st.commitLines.push(o); break;
@@ -164,7 +168,7 @@ export function logState(lines) {
       case 'replay-end': st.replayOpen = false; break;
       default: break;
     }
-    if (cur) cur.lastLine = o;
+    if (cur) { cur.lastLine = o; if (typeof o.t_wall_ms === 'number') cur.lastWallMs = o.t_wall_ms; }
   }
   return st;
 }
@@ -194,10 +198,17 @@ export async function runSession(opts) {
   for (let i = 0; i < 2 && !locked; i++) {
     try { linkSync(tmpLock, L.lock); locked = true; } catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      let old = null; try { old = JSON.parse(readFileSync(L.lock, 'utf8')); } catch { /* torn lock record */ }
-      let alive = false; try { if (old && old.boot_id === boot_now) { process.kill(old.pid, 0); alive = true; } } catch { alive = false; }
+      let raw = null, old = null; try { raw = readFileSync(L.lock, 'utf8'); old = JSON.parse(raw); } catch { /* torn lock record */ }
+      // L-2: EPERM from kill(pid, 0) means the pid exists (another uid): alive. Only ESRCH is dead.
+      let alive = false; if (old && old.boot_id === boot_now) { try { process.kill(old.pid, 0); alive = true; } catch (k) { alive = k.code === 'EPERM'; } }
       if (alive) { unlinkSync(tmpLock); return { status: 'refused', why: 'alive' }; }
-      unlinkSync(L.lock);
+      // L-2: take over a stale lock by an atomic rename to a private name, then check that what was renamed is the
+      // record judged stale. If another starter replaced it in between, put it back and refuse (never steal a live lock).
+      const grabbed = `${L.lock}.stale.${process.pid}`;
+      try { renameSync(L.lock, grabbed); } catch (r) { if (r.code === 'ENOENT') continue; throw r; }
+      let now = null; try { now = readFileSync(grabbed, 'utf8'); } catch { now = null; }
+      if (now !== raw) { try { linkSync(grabbed, L.lock); } catch { /* a third starter holds it */ } unlinkSync(grabbed); unlinkSync(tmpLock); return { status: 'refused', why: 'lock-race' }; }
+      unlinkSync(grabbed);
     }
   }
   unlinkSync(tmpLock);
@@ -232,16 +243,16 @@ async function sessionBody(cx) {
     if (prev && prev.ended === null) {
       const r = classifyPrevious(ctx, prev, inflight);
       if (r.verdict === 'HOLD') {
-        emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: 'resume-refused' });
+        emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: 'resume-refused', t_wall_ms: seams.wallMs() });
         holdRun(ctx, r.reason, { prev_session: prev.session });
         return { status: 'hold', why: r.reason, session };
       }
       cause = r.reason;
-      emit({ kind: 'resume', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause, prev_session: prev.session });
+      emit({ kind: 'resume', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause, prev_session: prev.session, t_wall_ms: seams.wallMs() });
       if (r.consume) emit({ kind: 'consumed', ref: r.consume });
       for (const k of inflight) { const [sid, j] = splitKey2(k); const sp = ls.spawns.get(k); emit({ kind: 'discard', stream: sid, part: j, seg: sp ? sp.seg : null, cause, unseen: 'bound', boot_ids: [prev.boot_id, boot_now] }); ctx.discards.set(sid, (ctx.discards.get(sid) ?? 0) + 1); }
     } else {
-      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: prev ? 'continue' : 'start' });
+      emit({ kind: 'session', session, pid: process.pid, boot_id: boot_now, btime: seams.readBtime(), cause: prev ? 'continue' : 'start', t_wall_ms: seams.wallMs() });
     }
     // Lift requests waiting in ctl/ are honoured before any part starts (P7).
     processLifts(ctx);
@@ -278,6 +289,11 @@ const splitKey2 = (k) => { const i = k.lastIndexOf('/'); return [k.slice(0, i), 
 function classifyPrevious(ctx, prev, inflight) {
   const { ls, boot_now, plan } = ctx;
   if (ls.replayOpen) return { verdict: 'HOLD', reason: 're-death-during-replay' };
+  // M-1 (B-20): a boot_id change admits the death only if the previous session was alive shortly before this boot.
+  if (prev.boot_id !== boot_now) {
+    const bootMs = ctx.seams.readBtime() * 1000;
+    if (typeof prev.lastWallMs !== 'number' || prev.lastWallMs < bootMs - M1_MARGIN_S * 1000) return { verdict: 'HOLD', reason: 'death-before-reboot' };
+  }
   // The supervisor death record (N6): a handled SIGTERM is evidenced only by a MACed ack line naming an operator-stop.
   const stopLine = ls.stops.filter((s) => s.target_role === 'supervisor' && s.session_idx === prev.session && !ls.consumed.has(s.ref)).at(-1) ?? null;
   const ack = stopLine ? ls.acks.get(stopLine.ref) ?? null : null;
@@ -440,7 +456,8 @@ function restorePart(ctx, p) {
     p.accArrays.forEach((arr, x) => arr.forEach(([prop, v]) => { const b = blobs.get(`acc:${x}:${prop}`); Buffer.from(v.buffer, v.byteOffset, v.byteLength).set(b); }));
     p.k = header.k; p.ingested = header.k; p.segsDone = header.segs_done; p.gen = jl.at(-1).gen; p.genTag = hexb(line.ckpt_tag);
   } else { p.gen = jl.length ? jl.at(-1).gen : 0; }
-  if (p.payloadPath) { if (io.exists(p.payloadPath)) truncateSync(p.payloadPath, p.k * p.s.outcome_bytes); }
+  // L-4: the payload must hold at least the checkpointed prefix; it is only ever shortened, never zero-extended.
+  if (p.payloadPath) { const why = restorePayload(p.payloadPath, p.k * p.s.outcome_bytes); if (why) throw holdErr(why, p); }
   // Replay: after a gen-1 fallback the segment that gen covered is replayed in full and re-committed as a new
   // generation from its MACed commit record. A fully journaled segment with no commit record (death after the last
   // fsync, before T was verified) has no attestation and no continuation: HOLD + FINDING (build note B-6).
@@ -457,6 +474,15 @@ function restorePart(ctx, p) {
     break;
   }
   if (p.segsDone === p.segs.length) p.status = 'committed-all';
+}
+// L-4: a resumed part's payload file must exist and hold at least need = k·outcome_bytes bytes; a longer file (bytes
+// past the checkpoint, from the WAL tail being replayed) is shortened to need. Never zero-extended. Returns null when
+// usable, else the HOLD cause. need 0 (nothing checkpointed yet) accepts a missing file.
+export function restorePayload(path, need) {
+  let have = -1; try { have = statSync(path).size; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (need > 0 && have < need) return `payload-short ${have} < ${need}`;
+  if (have > need) truncateSync(path, need);
+  return null;
 }
 function holdErr(cause, p) { const e = new IntegrityError(cause); e.hold = { cause, stream: p.s.id, part: p.j }; return e; }
 function findSegRecord(ctx, p, seg) {
@@ -586,7 +612,7 @@ function writeHb(ctx, m) {
     parts.push({ part: p.key, helper_live: !!l, seg: p.segsDone, k: p.k, gen: p.gen, wal: l && l.wal && l.wal.batch > 0 ? { seg: l.seg, batch: l.wal.batch - 1, tag: l.wal.prevTag.toString('hex') } : null });
   }
   const r = ctx.seams.rss();
-  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), parts, ...hbGuardFields(true, r.vmhwm_kb) });
+  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), t_wall_ms: ctx.seams.wallMs(), parts, ...hbGuardFields(true, r.vmhwm_kb) });
   ctx.hook('hb', { parts: parts.length });
 }
 

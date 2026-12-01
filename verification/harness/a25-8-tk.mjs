@@ -44,6 +44,9 @@ export const TK_ENTRIES = Object.freeze([
   { key: 'shuffle-416/2', run: 2, rep: 'shuffle/positional/n-416', part_outcomes: 31250000, S: 52, B: 512, grid: 10, fill: 69 },
   { key: 'shuffle-1000/2', run: 2, rep: 'shuffle/positional/n-1000', part_outcomes: 31250000, S: 119, B: 256, grid: 10, fill: 157 },
 ]);
+// O-4 (CoS ruling 2026-12-01 20:45, DECISIONS.md): the WAL-bytes row (3 consecutive WAL-on segments) is N/A for the
+// one-segment entries; their report carries the measured two-segment peak instead. By name, not by a rule. No sizing change.
+export const O4_NA_WAL_BYTES = Object.freeze(['randomInt/1', 'weightedPick/1']);
 // INJ class (R-FI 1, 2, 5): separate run_id, fault_injection:true; excluded from H_ref and k_ref except R-FI 3.
 export const INJ_REPLAY_CLASSES = Object.freeze(['randomInt/1', 'shuffle-52/1', 'shuffle-1000/2']);
 export const INJ_KILL_OFFSETS = Object.freeze([['batch-start', 1], ['before-fill', 1], ['before-fsync', 1], ['after-fsync', 1], ['before-fsync', 3], ['after-fsync', 3], ['seg-final', 1], ['hb', 1]]); // ANTATT: 8 offsets over the I4 hook set
@@ -121,7 +124,7 @@ export function samplesFromEvents(events) {
     out.review = out.review || review;
     for (const ns of g.fsync_ns) out.fsync.push({ ns, review });
     out.rss.push({ vmhwm_kb: g.vmhwm_kb, ckpt_write: g.ckpt_write === true, review });
-    if (g.wal) { const prev = bySeg.get(g.part) ?? 0; bySeg.set(g.part, prev + 1); out.walSegs.push({ part: g.part, seg: g.seg, bytes: g.wal_bytes, mirror_bytes: g.mirror_wal_bytes, consecutive: prev + 1 >= 3, review }); }
+    if (g.wal) { const prev = bySeg.get(g.part) ?? 0; bySeg.set(g.part, prev + 1); out.walSegs.push({ part: g.part, seg: g.seg, bytes: g.wal_bytes, mirror_bytes: g.mirror_wal_bytes, run_len: prev + 1, consecutive: prev + 1 >= 3, review }); }
   }
   for (const r of events.filter((o) => o.kind === 'tk-sample' && o.sample === 'replay')) out.replay.push({ ns: r.ns, review: overlaps(iv, r.t0_mono_ns, r.t1_mono_ns) });
   const ss = events.filter((o) => o.kind === 'session' || o.kind === 'resume'), se = events.filter((o) => o.kind === 'session-end');
@@ -159,7 +162,7 @@ export const nminMet = (report) => report.pass;
 // Per-entry report (prereg §4 "n_min per (entry, W=8)"). Build notes: B-14 the statistical rows (fsync, overhead) and
 // the structural wal_bytes/rss rows are judged per entry; an entry whose sizing fill cannot give 3 consecutive WAL-on
 // segments in one part (fill < 3: randomInt, weightedPick) has an UNREACHABLE wal_bytes row, reported as HOLD and
-// raised as an open HoQ question (never papered over). B-15 the replay row comes from the INJ class, which runs after
+// raised as an open HoQ question (never papered over). O-4 ruling: for O4_NA_WAL_BYTES the row is N/A + 2-segment peak. B-15 the replay row comes from the INJ class, which runs after
 // COUNT, so it is checked in the final report, not in the COUNT stop rule.
 export function tkReport(samples, entries = TK_ENTRIES, { withReplay = false } = {}) {
   const per = {}; let pass = true; const unreachable = [];
@@ -167,8 +170,12 @@ export function tkReport(samples, entries = TK_ENTRIES, { withReplay = false } =
     const pick = (k) => (samples[k] ?? []).filter((x) => x.entry === e.key);
     const r = metricsReport({ fsync: pick('fsync'), pairs: pick('pairs'), walSegs: pick('walSegs'), rss: pick('rss'), replay: Array.from({ length: 24 }, () => ({ review: false })) });
     delete r.rows.replay;
-    if (e.fill < NMIN.wal_bytes.consecutive_segments && r.rows.wal_bytes.status !== 'PASS') { r.rows.wal_bytes.unreachable = true; unreachable.push(`${e.key}:wal_bytes`); }
-    r.pass = Object.values(r.rows).every((x) => x.status === 'PASS');
+    if (O4_NA_WAL_BYTES.includes(e.key)) { // O-4: N/A, report the measured two-segment peak (never a PASS, never blocking)
+      const two = pick('walSegs').filter((x) => x.run_len >= 2 && !x.review);
+      r.rows.wal_bytes = { status: 'N/A', ruling: 'O-4 CoS 2026-12-01 20:45', n_two_segment: two.length, peak_two_segment_bytes: two.length ? Math.max(...two.map((x) => x.bytes)) : null,
+        peak_two_segment_mirror_bytes: two.length ? Math.max(...two.map((x) => x.mirror_bytes)) : null };
+    } else if (e.fill < NMIN.wal_bytes.consecutive_segments && r.rows.wal_bytes.status !== 'PASS') { r.rows.wal_bytes.unreachable = true; unreachable.push(`${e.key}:wal_bytes`); }
+    r.pass = Object.values(r.rows).every((x) => x.status === 'PASS' || x.status === 'N/A');
     per[e.key] = r.rows; pass = pass && r.pass;
   }
   let replay = null;
@@ -179,7 +186,7 @@ export function tkReport(samples, entries = TK_ENTRIES, { withReplay = false } =
 // Stop rule (prereg §2, sizing "Order and stop"): exposure-only. Takes no outcome and no k_ref.
 export function stopRule({ H_measured, report }) {
   if (H_measured >= H_REF_TARGET && nminMet(report)) return 'stop';
-  if (report.unreachable?.length && Object.entries(report.entries ?? {}).every(([k, rows]) => Object.entries(rows).every(([m, x]) => x.status === 'PASS' || report.unreachable.includes(`${k}:${m}`)))) return H_measured >= H_REF_TARGET ? 'hold-unreachable' : 'continue';
+  if (report.unreachable?.length && Object.entries(report.entries ?? {}).every(([k, rows]) => Object.entries(rows).every(([m, x]) => x.status === 'PASS' || x.status === 'N/A' || report.unreachable.includes(`${k}:${m}`)))) return H_measured >= H_REF_TARGET ? 'hold-unreachable' : 'continue';
   return 'continue';
 }
 
@@ -200,11 +207,38 @@ export function startGate({ k_ref, H_ref, lambda_max = LAMBDA_MAX }) {
   return { mu, p, decision: hold ? 'HOLD-FOR-REVIEW' : 'GO', finding: hold, disclose: !hold && k_ref > mu };
 }
 
+// M-2 (CONTROL-RESULT 88c9bb3b): pre-start check. From the built COUNT plan and INJ list alone (no execution), every
+// n_min row of every entry must be reachable at the frozen sizing; else T-K is refused before anything runs.
+// fsync: WAL-on batches >= 299; overhead: >= 5 grid pairs; wal_bytes: a WAL-on execution of >= 3 segments (O-4 N/A
+// entries: >= 2, for the reported peak); rss: >= 2 segments (each segment end writes a checkpoint); replay (INJ):
+// 3 classes x 8 offsets with a plan each.
+export function preflight(tk, entries = TK_ENTRIES, inj = null) {
+  const rows = {}; const refused = [];
+  for (const e of entries) {
+    const xs = tk.executions.filter((x) => x.entry === e.key);
+    const B = e.B; let batches = 0, segsTotal = 0, maxRun = 0;
+    for (const x of xs) { const st = x.plan.streams[0]; segsTotal += x.segs; if (x.wal) { maxRun = Math.max(maxRun, x.segs); for (const part of st.segs) for (const n of part) batches += Math.ceil(n / B); } }
+    const pairs = Math.min(xs.filter((x) => x.kind === 'grid' && x.wal).length, xs.filter((x) => x.kind === 'grid' && !x.wal).length);
+    const na = O4_NA_WAL_BYTES.includes(e.key);
+    const r = { fsync: batches >= NMIN.fsync.min_batches, overhead: pairs >= NMIN.overhead.pairs, wal_bytes: maxRun >= (na ? 2 : NMIN.wal_bytes.consecutive_segments), rss: segsTotal >= NMIN.rss.segments };
+    rows[e.key] = { fsync_batches: batches, grid_pairs: pairs, max_wal_run: maxRun, wal_bytes: na ? 'N/A (O-4)' : 'row', segments: segsTotal, ok: Object.values(r).every(Boolean) };
+    for (const [k, v] of Object.entries(r)) if (!v) refused.push(`${e.key}:${k}`);
+  }
+  if (inj) {
+    const rp = inj.filter((x) => x.kind === 'replay' && x.plan);
+    const cls = new Set(rp.map((x) => x.entry));
+    if (cls.size < NMIN.replay.classes || rp.length < NMIN.replay.offsets * NMIN.replay.classes) refused.push(`INJ:replay ${cls.size} classes, ${rp.length} offsets`);
+  }
+  return { ok: refused.length === 0, refused, rows };
+}
+
 // Orchestration. runExecution(plan, { kill? }) -> { run_id, events, events_sha256, samples }. Executions run one at a
 // time (COUNT before INJ, never concurrent). Extra whole fill rounds (same mix, same order) are appended until the
 // stop rule holds; maxRounds bounds this. k_ref is computed only after the COUNT loop ends.
 export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExtraRounds = 3, onProgress = () => {} }) {
   const tk = buildTkPlan({ kTests, entries });
+  const pf = preflight(tk, entries, injList({ kTests, entries: TK_ENTRIES }));
+  if (!pf.ok) return { status: 'REFUSED', why: `pre-start: n_min rows unmeetable at this sizing: ${pf.refused.join(', ')} (M-2)`, preflight: pf, H: 0, count: [] };
   const count = []; const samples = { fsync: [], pairs: [], walSegs: [], replay: [], rss: [] };
   const fillMix = tk.executions.filter((x) => x.kind === 'fill');
   let queue = [...tk.executions]; let extra = 0; let H = 0; let report = tkReport(samples, entries); let idx = tk.executions.length;
