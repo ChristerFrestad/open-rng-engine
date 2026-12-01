@@ -49,6 +49,7 @@ export const TK_ENTRIES = Object.freeze([
 export const O4_NA_WAL_BYTES = Object.freeze(['randomInt/1', 'weightedPick/1']);
 // INJ class (R-FI 1, 2, 5): separate run_id, fault_injection:true; excluded from H_ref and k_ref except R-FI 3.
 export const INJ_REPLAY_CLASSES = Object.freeze(['randomInt/1', 'shuffle-52/1', 'shuffle-1000/2']);
+export const INJ_FIXTURE_CASES = Object.freeze(['J2-a-helper', 'J2-a-parent', 'J2-b-helper', 'J2-b-parent', 'J2-c', 'J2-d', 'J2-e', ...['SIGABRT', 'SIGSEGV', 'SIGBUS', 'nonzero-exit', 'bare-SIGKILL', 'watchdog-timeout', 'ENOSPC', 'fsync-error', 'operator-kill-without-line'].map((c) => `T-CAUSE-${c}`), 'T-CAP', 'T-ENOSPC-local', 'T-ENOSPC-mirror', 'T-RSS']);
 export const INJ_KILL_OFFSETS = Object.freeze([['batch-start', 1], ['before-fill', 1], ['before-fsync', 1], ['after-fsync', 1], ['before-fsync', 3], ['after-fsync', 3], ['seg-final', 1], ['hb', 1]]); // ANTATT: 8 offsets over the I4 hook set
 
 const sha = (s) => createHash('sha256').update(s).digest();
@@ -98,7 +99,8 @@ export function buildTkPlan({ kTests, entries = TK_ENTRIES, classId = 'tkc' }) {
 export function injList({ kTests, entries = TK_ENTRIES, classId = 'tki' }) {
   const by = new Map(entries.map((e) => [e.key, e])); const out = []; let idx = 0;
   for (const k of INJ_REPLAY_CLASSES) for (const [point, n] of INJ_KILL_OFFSETS) out.push({ kind: 'replay', entry: k, kill: { point, n }, plan: executionPlan({ classId, idx: idx++, e: by.get(k), segs: 2, wal: true, kTests, fault_injection: true }) });
-  for (const c of ['J2-a', 'J2-b', 'J2-c', 'J2-d', 'J2-e', 'T-CAUSE', 'T-CAP', 'T-ENOSPC', 'T-RSS']) out.push({ kind: 'fixture', case: c, plan: null }); // short fixtures (sizing: UKJENT, < 1 h); hooks not built in this build
+  // O-7 (round 3): the short fixture cases, run by test/hooks/a25-8-inject.mjs (CASES; T-PATH: fault_injection only).
+  for (const c of INJ_FIXTURE_CASES) out.push({ kind: 'fixture', case: c, module: 'test/hooks/a25-8-inject.mjs', plan: null }); // sizing: UKJENT, < 1 h
   return out;
 }
 
