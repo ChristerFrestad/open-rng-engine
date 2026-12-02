@@ -70,6 +70,7 @@ test('O-2 production binding: start draws once, resume reads the file, complete 
   };
   const a = await startOrResume({ cmd: 'start', runDir, mirrorDir, plan: planPath }, deps);
   assert.equal(a.status, 'stopped-for-test'); assert.equal(draws, 1); assert.ok(existsSync(keyPath(runDir, plan.run_id)));
+  assert.equal(JSON.parse(readFileSync(join(runDir, 'a25-8-run.json'), 'utf8')).force_not_ready_env, 'unset', 'CoS 16:52: the launch record logs that OPEN_RNG_FORCE_NOT_READY is unset');
   await assert.rejects(() => startOrResume({ cmd: 'start', runDir, mirrorDir, plan: planPath }, deps), /use resume/);
   const b = await startOrResume({ cmd: 'resume', runDir }, deps);
   assert.equal(b.status, 'complete', JSON.stringify(b)); assert.equal(draws, 1, 'resume never draws'); assert.equal(b.key_destroyed, true);
@@ -189,4 +190,16 @@ test('M-C: a composition.json that differs from the recomputed one is a HOLD, ne
   assert.match(r.ev().find((o) => o.kind === 'finding' && o.cause === 'finalize-failed').why, /differs/);
   assert.equal(fs.readFileSync(r.comp, 'utf8'), '{"forged":1}'); assert.ok(existsSync(r.kp));
   assert.ok(!readdirSync(join(r.runDir, 'run')).some((f) => f.includes('composition.json.tmp')), 'no temp file left');
+});
+
+test('CoS 16:52: start refuses any defined OPEN_RNG_FORCE_NOT_READY before any key draw or run record (the launch record always says unset)', async () => {
+  const d = mkdtempSync(join(SCR, 'n-')); const runDir = join(d, 'rd'); const mirrorDir = join(d, 'mirror');
+  const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 }); const planPath = join(d, 'plan.json'); writeFileSync(planPath, JSON.stringify(plan));
+  let draws = 0;
+  const deps = { withGrant: async (fn) => fn({ open: true }), drawKey: () => { draws += 1; throw new Error('must not draw'); } };
+  for (const v of ['0', '1', '']) {
+    process.env.OPEN_RNG_FORCE_NOT_READY = v;
+    try { await assert.rejects(() => startOrResume({ cmd: 'start', runDir, mirrorDir, plan: planPath }, deps), /OPEN_RNG_FORCE_NOT_READY must be unset at start/, v); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
+  }
+  assert.equal(draws, 0); assert.equal(existsSync(join(runDir, 'a25-8-run.json')), false);
 });

@@ -96,7 +96,10 @@ export async function startOrResume(o, deps = null) {
     if (o.cmd === 'start') {
       if (existsSync(runConfigPath(o.runDir))) throw new Error('a25-8-run: run exists; use resume');
       if (!o.mirrorDir || !o.mirrorDir.startsWith('/') || o.mirrorDir === o.runDir || o.mirrorDir.startsWith(`${o.runDir}/`)) throw new Error('a25-8-run: --mirror-dir must be absolute and outside --run-dir');
-      const bytes = readFileSync(o.plan); cfg = { plan_path: o.plan, plan_sha256: createHash('sha256').update(bytes).digest('hex'), mirror_dir: o.mirrorDir };
+      // CoS 16:52 (refuse-only seam accepted on this condition): the launch record logs that OPEN_RNG_FORCE_NOT_READY is unset.
+      // Any defined value (even a harmless '0') is refused at start, so a recorded run never had the seam present.
+      if (process.env.OPEN_RNG_FORCE_NOT_READY !== undefined) throw new Error('a25-8-run: OPEN_RNG_FORCE_NOT_READY must be unset at start (refuse-only test seam)');
+      const bytes = readFileSync(o.plan); cfg = { plan_path: o.plan, plan_sha256: createHash('sha256').update(bytes).digest('hex'), mirror_dir: o.mirrorDir, force_not_ready_env: 'unset' };
     } else cfg = JSON.parse(readFileSync(runConfigPath(o.runDir), 'utf8'));
     const pbytes = readFileSync(cfg.plan_path);
     if (createHash('sha256').update(pbytes).digest('hex') !== cfg.plan_sha256) throw new Error('a25-8-run: plan file changed since start');
