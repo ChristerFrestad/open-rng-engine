@@ -346,6 +346,25 @@ test('D22-4 + real helper: the evidence helper under the backstop counts, and it
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(manDir, { recursive: true, force: true }); }
 });
 
+// R11 (CoS 11:08): a real evidence-helper part under the backstop is not voided by the proof-dir lifecycle: the launcher
+// keeps the part's proof dir at spawn, reads the proof after close, and releases it (gone before this process exits).
+test('R11 real helper: the kept proof is read after close (part counted, not voided) and its dir is released', { skip: PRELOADED_PARENT ? false : 'needs the preloaded parent (npm test)' }, async () => {
+  const id = 'shuffle/adjacency-mod4/n-52';
+  const plan = P.buildPlan({ runId: 'real11', M: { [id]: 40 }, N: 2 });
+  const stream = plan.streams[0];
+  const dir = tmp('real11');
+  const manDir = mkdtempSync(join(tmpdir(), 'rg64-man-')); const man = testManifest(manDir);
+  const kids = [];
+  const spawnPart = (s, j, calls, token) => { const c = spawn(process.execPath, ['--disable-sigusr1', '--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), join(ROOT, 'verification/harness/evidence-helper.mjs'), '--run', 'real11', '--stream', s.id, '--rep', s.rep, '--j', String(j), '--calls', String(calls)], { env: L.helperSpawnEnv(env(), { token, ...man }), stdio: ['ignore', 'ignore', 'inherit', 'pipe'] }); SPAWNED.set(c, token); kids.push(c); return c; };
+  try {
+    const res = await L.runStreamCore(plan, stream, { spawnPart, runDir: dir, consumers: await L.wave1Consumers(stream), expect: expect(), grant: grantView(), manifestSha256: man.manifestSha256 });
+    assert.equal(res.counted, true, JSON.stringify(res.attempts));
+    const paths = kids.map((c) => MARKED().childProofPath(c));
+    assert.equal(paths.length, 2); assert.ok(paths.every((q) => typeof q === 'string' && new RegExp(`/ebs-proof-${process.pid}-\\d+-[A-Za-z0-9]{6}/${process.pid}-\\d+$`).test(q)), JSON.stringify(paths));
+    assert.deepEqual(paths.filter((q) => existsSync(join(q, '..'))), [], 'each part proof dir released after the launcher read it');
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(manDir, { recursive: true, force: true }); }
+});
+
 test('CTO int-v8 r2 (1): allowlist A4/A5 are typed checks, not wildcards', async () => {
   const { checkA4, checkA5, checkA8: check8, assertA8Upper, A8_LOWER, A8_UPPER, A8_CONFIG } = await import('../tools/ci/a25-2-launcher-shape.mjs');
   const N52 = 'shuffle/adjacency-mod4/n-52', checkA8 = (a, calls, rep = N52) => check8(a, calls, rep);

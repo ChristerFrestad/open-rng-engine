@@ -472,6 +472,32 @@ catch (e) { console.log('THREW ' + e.message); }`;
   assert.equal(r.status, 1, 'the proof failure sets the exit code');
 });
 
+// R11 proof dirs (r11-postclean-1 e5d45df4; CoS 10:53 option 2): the parent backstop removes each sync node child's
+// ebs-proof dir in a finally path, whatever way the child ended. A nested preloaded parent, in its own dedicated TMPDIR,
+// runs a child SIGKILLed before it proves, a child SIGKILLed after it proves, a child killed by its limit and a normal
+// child, then SIGKILLs ITSELF (no 'exit' event: the at-exit fallback never runs). Nothing may be left in that TMPDIR.
+test('R11: SIGKILLed / timed-out / normal sync children leave no ebs-proof dir, even when the parent itself is SIGKILLed', () => {
+  const d = mkdtempSync(join(tmpdir(), 'r11-proofdir-'));
+  try {
+    const inner = `const { spawnSync } = require('node:child_process');
+const n = process.execPath, pre = ${JSON.stringify(PRE_PROOF)};
+const a = spawnSync(n, ['--require', pre, '-e', '0'], { env: { ...process.env, PRE_PROOF_MODE: 'kill' } });
+const b = spawnSync(n, ['-e', 'process.kill(process.pid, "SIGKILL")']);
+const c = spawnSync(n, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } });
+const e = spawnSync(n, ['-e', '0']);
+console.log(JSON.stringify([a.signal, b.signal, c.signal, c.error && c.error.code, e.status]));
+process.kill(process.pid, 'SIGKILL');`;
+    const env = { ...process.env, TMPDIR: d };
+    if (!/entropy-backstop/.test(env.NODE_OPTIONS ?? '')) env.NODE_OPTIONS = `--import ${new URL('../tools/ci/entropy-backstop.mjs', import.meta.url).href} ${env.NODE_OPTIONS ?? ''}`.trim();
+    const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env });
+    assert.equal(r.signal, 'SIGKILL', `${r.stdout}\n${r.stderr}`);
+    assert.equal(r.stdout.trim(), JSON.stringify(['SIGKILL', 'SIGKILL', 'SIGKILL', 'ETIMEDOUT', 0]), r.stderr);
+    assert.deepEqual(readdirSync(d).filter((x) => x.startsWith('ebs-proof-')), [], 'no ebs-proof dir may be left in the dedicated TMPDIR');
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 // N-A18-1: a child that cannot spawn must fail with CHILD-FAILED, never as empty output. Plain node reports
 // ENOENT in r.error; under the entropy-backstop preload (npm test) the hooked spawnSync throws its own
 // fail-closed error first and marks the whole process red, so the failing spawn runs one level down, in
