@@ -119,7 +119,7 @@ const partKey = (sid, j) => `${sid}/${j}`;
 // Returns { lines, head: { prevTag, seq }, dropped }. The common verified prefix of local and mirror is the log; a
 // line present in only one copy was never acted on (G-N1: act only after both syncs), so it is dropped and counted.
 export function readLog(mac, L, run_id, plan_digest, io) {
-  const lines = []; const tags = []; let start = null; let dropped = 0; let s = 1;
+  const lines = []; const tags = []; const droppedTails = []; let start = null; let dropped = 0; let s = 1;
   for (; io.exists(L.events(s)); s++) {
     const parse = (buf) => {
       const text = buf.toString('utf8'); const cut = text.lastIndexOf('\n') + 1;
@@ -132,6 +132,9 @@ export function readLog(mac, L, run_id, plan_digest, io) {
     if (Math.abs(a.v.length - b.v.length) > 1) throw new EventsError(`mirror-diverged s${s}`);
     for (let i = 0; i < n; i++) if (JSON.stringify(a.v[i]) !== JSON.stringify(b.v[i])) throw new EventsError(`mirror-mismatch s${s} line ${i}`);
     dropped += (a.v.length - n) + (b.v.length - n) + (a.torn ? 1 : 0) + (b.torn ? 1 : 0);
+    // O-R7-1 (CoS 03:07): the bytes of each copy after the common prefix (one-copy lines and a torn segment) are recorded
+    // by sha256 in events-tail-dropped, so a later substitution of a dropped tail is visible (closeout keylessView).
+    for (const [side, f] of [['local', L.events(s)], ['mirror', L.mevents(s)]]) { const t = io.exists(f) ? eventsTail(io.read(f), n) : Buffer.alloc(0); if (t.length) droppedTails.push({ s, side, bytes: t.length, sha256: createHash('sha256').update(t).digest('hex') }); }
     const common = a.v.length === n ? a.v : b.v;
     lines.push(...common.slice(0, n));
     // re-derive the head tag of the common prefix
@@ -142,8 +145,10 @@ export function readLog(mac, L, run_id, plan_digest, io) {
     const vv = verifyEvents(mac, Buffer.from(srcBuf, 'utf8'), { run_id, plan_digest, start: pt });
     start = { prevTag: vv.headTag, seq: pt.seq + n };
   }
-  return { lines, tags, head: start, dropped, nextSession: s };
+  return { lines, tags, head: start, dropped, droppedTails, nextSession: s };
 }
+// The bytes of an EVENTS copy after its first n lines (complete one-copy lines and a torn segment). Shared with the closeout.
+export function eventsTail(buf, n) { return Buffer.from(Buffer.from(buf).toString('utf8').split('\n').slice(n).join('\n'), 'utf8'); }
 
 // ---------------- run state from the log (no outcome-derived field is read: CB6) ----------------
 export function logState(lines) {
@@ -255,7 +260,7 @@ async function sessionBody(cx) {
   cx.onCtx?.(ctx);
   const closeAll = () => { try { evLocal.close(); evMirror.close(); } catch { /* closing */ } jr.close?.(); };
   try {
-    if (log.dropped) emit({ kind: 'events-tail-dropped', count: log.dropped });
+    if (log.dropped) emit({ kind: 'events-tail-dropped', count: log.dropped, tails: log.droppedTails });
     // K1/K2 (round 3) + TKL-5 (CoS 00:22): a complete run is finalized once, in this order:
     //   compose (final verify, composition.json once) -> MACed key-destroy-intent {key_commit, composition_sha256, key
     //   dev/ino}, fsynced local + mirror -> zero-overwrite + fsync, unlink + dir fsync -> MACed key-destroyed with

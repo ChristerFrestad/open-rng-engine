@@ -1,4 +1,4 @@
-// L-R7-1 (and O-R7-1 from the next commit) (CoS 03:07 on CONTROL-RESULT-7 bf8dace8): the controller's round-7 cases.
+// L-R7-1 and O-R7-1 (CoS 03:07 on CONTROL-RESULT-7 bf8dace8): the controller's round-7 cases.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -64,4 +64,34 @@ test('L-R7-1: the TKL-5 row and the closeout comment name the tightened (b) cond
   for (const w of ['this run_id', '64-hex tag', 'intent_ref', 'either copy']) assert.ok(row.includes(w), w);
   const src = readFileSync(join(E.ROOT, 'verification/ops/a25-8-closeout.mjs'), 'utf8');
   assert.match(src, /L-R7-1 \(CoS 03:07\)/);
+});
+// L-R6-1 (a) shape: a genuine local-only intent (crash between the appends), recorded by the next session.
+function aShape(tag) {
+  const r = newRun(tag);
+  assert.equal(r.cli('resume', { killAt: 'intent' }).signal, 'SIGKILL');
+  const lfOld = lastFile(r.run); const mf = lastFile(r.mirrorDir); const L = linesOf(mf); const i = L.findIndex((l) => l.includes('"key-destroy-intent"'));
+  put(mf, L.slice(0, i));
+  const a = r.cli('resume'); assert.equal(a.out?.finalized, true, `${JSON.stringify(a.out)} ${a.err}`);
+  return { r, lfOld };
+}
+test('O-R7-1: events-tail-dropped records the sha256 and length of every dropped tail, equal to the bytes on disk', () => {
+  const { r, lfOld } = aShape('o1');
+  const v = r.view(); const rec = v.events.find((x) => x.o.kind === 'events-tail-dropped');
+  assert.ok(rec, 'the drop is recorded'); assert.equal(rec.o.count, 1);
+  const L = linesOf(lfOld); const n = linesOf(join(r.mirrorDir, lfOld.split('/').at(-1))).length;
+  const tail = Buffer.from(`${L.slice(n).join('\n')}\n`, 'utf8');
+  const s = Number(lfOld.split('.s').at(-1));
+  assert.deepEqual(rec.o.tails, [{ s, side: 'local', bytes: tail.length, sha256: sha(tail) }]);
+  assert.equal(v.recorded.length, 1); assert.equal(v.unverified.length, 0);
+  assert.equal(r.cli('resume').out?.signoff, 'in-session');
+  const row = readFileSync(join(E.ROOT, 'verification/a25-8-tk-limitations.md'), 'utf8').split('\n').find((l) => l.startsWith('| TKL-5'));
+  assert.ok(row.includes('sha256 of each dropped tail'), 'TKL-5 names the O-R7-1 digest');
+});
+test('O-R7-1: a substituted dropped tail (same count, other bytes) is no longer recorded -> HOLD (laundering)', () => {
+  const { r, lfOld } = aShape('o2');
+  const L = linesOf(lfOld); const n = linesOf(join(r.mirrorDir, lfOld.split('/').at(-1))).length;
+  const forged = `${JSON.stringify({ seq: n, run_id: r.plan.run_id, boot_id: 'boot-1', kind: 'key-destroyed', composition_sha256: 'x' })}\t${'c'.repeat(64)}`;
+  put(lfOld, [...L.slice(0, n), forged]);
+  const v = r.view(); assert.equal(v.recorded.length, 0); assert.equal(v.unverified.length, 1);
+  isHold(r.cli('resume'));
 });

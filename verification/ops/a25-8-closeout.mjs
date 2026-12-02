@@ -47,7 +47,7 @@ const parseLine = (l) => {
 export function keylessView(runRun, mirrorDir, run_id) {
   const events = []; const unverified = []; const recorded = []; const tails = []; const unparsable = []; let diverged = false; let stop = false;
   for (let s = 1; existsSync(join(runRun, `EVENTS.s${s}`)); s++) {
-    const rd = (p) => { if (!existsSync(p)) return { ls: [], torn: 0 }; const t = readFileSync(p, 'utf8'); const ls = t.split('\n'); const last = ls.pop(); return { ls, torn: last ? 1 : 0 }; };
+    const rd = (p) => { if (!existsSync(p)) return { ls: [], torn: 0, raw: '' }; const t = readFileSync(p, 'utf8'); const ls = t.split('\n'); const last = ls.pop(); return { ls, torn: last ? 1 : 0, raw: t }; };
     const A = rd(join(runRun, `EVENTS.s${s}`)); const B = mirrorDir ? rd(join(mirrorDir, `EVENTS.s${s}`)) : { ls: [], torn: 0 };
     const a = A.ls, b = B.ls;
     let n = 0;
@@ -65,7 +65,9 @@ export function keylessView(runRun, mirrorDir, run_id) {
     // L-R7-1: a COMPLETE line outside the view that does not parse (JSON, 64-hex tag) is kept as unparsable (a crash only
     // leaves a torn segment without its newline, counted in torn); the close-out HOLDs on it when the key is not intact.
     tails.push({ s, inView: !stop, count: rest.length + A.torn + B.torn, lines: rest.filter((r) => r.x).map((r) => ({ ...r.x, s, side: r.side })),
-      junk: rest.filter((r) => !r.x).map((r) => ({ s, side: r.side, sha256: sha(Buffer.from(r.l, 'utf8')) })) });
+      junk: rest.filter((r) => !r.x).map((r) => ({ s, side: r.side, sha256: sha(Buffer.from(r.l, 'utf8')) })),
+      // O-R7-1: the same tail bytes readLog hashes (eventsTail: the copy after its first n lines)
+      digests: [['local', A], ['mirror', B]].map(([side, X]) => { const t = Buffer.from(X.raw.split('\n').slice(n).join('\n'), 'utf8'); return t.length ? { s, side, bytes: t.length, sha256: sha(t) } : null; }).filter(Boolean) });
   }
   // L-R6-1 (CONTROL-RESULT-6): a session tail is RECORDED as dropped when a later session in the view emitted
   // events-tail-dropped with count = all tails of the sessions before it (readLog's count is cumulative). Such lines
@@ -74,7 +76,10 @@ export function keylessView(runRun, mirrorDir, run_id) {
   for (const ev of events) {
     if (ev.o.kind !== 'events-tail-dropped') continue;
     const before = tails.filter((t) => t.s < ev.s); const cum = before.reduce((a, t) => a + t.count, 0);
-    if (cum > 0 && ev.o.count === cum && before.every((t) => t.inView)) for (const t of before) isRec.add(t.s);
+    // O-R7-1: when the record carries the tail digests (every session written from b-next on does), they must equal the
+    // tails now on disk; a substituted tail is then not recorded, so its lines are unverified (HOLD when keyless).
+    const digestsOk = !('tails' in ev.o) || JSON.stringify(ev.o.tails) === JSON.stringify(before.flatMap((t) => t.digests));
+    if (cum > 0 && ev.o.count === cum && digestsOk && before.every((t) => t.inView)) for (const t of before) isRec.add(t.s);
   }
   for (const t of tails) { for (const x of t.lines) (isRec.has(t.s) ? recorded : unverified).push(x); if (!isRec.has(t.s)) unparsable.push(...t.junk); }
   return { events, unverified, recorded, unparsable, diverged };
