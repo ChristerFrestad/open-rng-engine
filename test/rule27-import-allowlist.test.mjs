@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, lstatSync, readdirSync } from 'node:fs';
 import { runChecked as runCheckedLib } from './run-checked-lib.mjs';
 import { toolsCiCopy } from './fixtures/tools-ci-copy.mjs';
 import { N19_OPT_OUT_ENV } from '../tools/ci/import-allowlist.mjs';
@@ -473,6 +473,8 @@ function m167Mutant(name, mutate, reason) {
     const r = runChecked(`M-167 ${name}`, [file, '--self-test'], { env: { ...process.env, [N19_OPT_OUT_ENV]: '1' } });
     assert.notEqual(r.status, 0, `${name} must fail self-test:\n${r.stdout}\n${r.stderr}`);
     assert.match(`${r.stdout}\n${r.stderr}`, reason);
+    // L-R9-1: the copy's claims-lint is real, so the MX-12 cases must hold in a mutant run; only the mutated rule may fail
+    assert.doesNotMatch(r.stdout, /^MX-12 (case|control):/m, `${name}: MX-12 failed in the copy (copy not faithful)`);
   } finally {
     try { rmSync(file, { force: true }); } catch {}
   }
@@ -494,6 +496,38 @@ test('M-A20-1: the real checker refuses the N-A19-1 opt-out and fails red', () =
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /^N-A19-1 opt-out REFUSED: RULE27_N19_SCRATCH_OPT_OUT is set, but this is the real tools\/ci\/import-allowlist\.mjs; the plain-node step cannot be skipped here \(M-A20-1\)$/m, r.stdout);
   assert.doesNotMatch(r.stdout, /rule27 self-test:/);
+});
+
+// L-R9-1 (CONTROL-RESULT-9 7ac58c41): control for the M-167 copy. The unmutated checker, written under the same scratch
+// name the mutants use, must pass its whole self-test (status 0, all extra cases incl. MX-12) in the copy.
+test('L-R9-1: the unmutated import-allowlist in the tools/ci copy passes --self-test with status 0', () => {
+  const file = join(ciCopy(), '_scratch-m167-control.mjs');
+  try {
+    writeFileSync(file, readFileSync(join(ROOT, 'tools/ci/import-allowlist.mjs'), 'utf8'));
+    const r = runChecked('M-167 control', [file, '--self-test'], { env: { ...process.env, [N19_OPT_OUT_ENV]: '1' } });
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`^rule27 self-test: \\d+ known-bad fixtures red, good fixture green, ${SELF_TEST_EXTRA_CASES.length} extra cases ok \\(`, 'm'), r.stdout);
+    assert.ok(SELF_TEST_EXTRA_CASES.includes('MX-12 p8-package key plant') && SELF_TEST_EXTRA_CASES.includes('MX-12 clean control'));
+  } finally {
+    try { rmSync(file, { force: true }); } catch {}
+  }
+});
+
+test('L-R9-1: claims-lint in the tools/ci copy is a real file and really lints (key plant red with a (key) hit, clean green)', () => {
+  const lint = join(ciCopy(), '..', 'claims-lint.mjs');
+  assert.ok(!lstatSync(lint).isSymbolicLink(), 'tools/claims-lint.mjs in the copy must be a real file');
+  assert.equal(readFileSync(lint, 'utf8'), readFileSync(join(ROOT, 'tools/claims-lint.mjs'), 'utf8'));
+  for (const n of readdirSync(join(ciCopy(), '..'))) assert.ok(!lstatSync(join(ciCopy(), '..', n)).isSymbolicLink(), `tools/${n} in the copy is a symlink`);
+  const sp1 = JSON.parse(readFileSync(join(ROOT, 'tools/claims-allowlist.json'), 'utf8')).entries.find((e) => e.id === 'S-P1').text;
+  withTmp((d) => {
+    const run = (name, obj) => { const f = join(d, name); writeFileSync(f, JSON.stringify(obj)); return runChecked(`claims-lint copy ${name}`, [lint, '--surface', 'p8-package', f], { timeoutMs: 60_000 }); };
+    const red = run('plant.json', { name: 'open-rng-engine', description: sp1, ['\u0063ertified-by']: 1 });
+    assert.equal(red.status, 1, `${red.stdout}\n${red.stderr}`);
+    assert.ok(red.stdout.split('\n').some((l) => l.includes('(key)')), red.stdout);
+    const clean = run('clean.json', { name: 'open-rng-engine', description: sp1 });
+    assert.equal(clean.status, 0, `${clean.stdout}\n${clean.stderr}`);
+    assert.notEqual(clean.stdout.trim(), '', 'claims-lint printed nothing (main guard skipped?)');
+  });
 });
 
 test('G-30 / M-167: disabling unparsed-tracked is killed by the self-test fixtures', () => {
