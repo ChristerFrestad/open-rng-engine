@@ -16,6 +16,9 @@ test('wave 2 DF_TABLE: 26 ids = the statistic entries, M = EVIDENCE_M, df = lump
   }
   const src = readFileSync('verification/harness/df-table.mjs', 'utf8');
   assert.match(src, /WAVE2-CAL-RUN\.md \(sha256 3cd57783/);
+  // rows #2..#11: L-R5-1 recalibration provenance (WAVE2-LR51-VERIFY.md; DECISIONS 12:37), values unchanged
+  assert.match(src, /WAVE2-LR51-VERIFY\.md \(sha256\s*\n?\/\/ 4d4de2c1…, 10\/10 PASS, results WAVE2-LR51-RESULTS\.json sha256 77d773e8…/);
+  assert.deepEqual(S.ENTRIES.slice(2, 12).map((e) => WAVE2_DF[e.id].df), [9, 9, 10, 10, 10, 9, 9, 10, 10, 10]);
   // the calibrated statistic (e1d802e, pinned in WAVE2-CAL-RUN.md) is the one in the tree
   assert.equal(createHash('sha256').update(readFileSync('verification/statistic/wave2-statistic.mjs')).digest('hex'), '6153e6907314c0bf7ac657f052d509c5eccb5def1c427b8ffc935440e2f63038');
 });

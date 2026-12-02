@@ -65,6 +65,11 @@ export const WAVE1_DF = Object.freeze({
 // the evidence M = EVIDENCE_M = 5·10^8 of verification/statistic/wave2-statistic.mjs (df-design-v3-wave2, accepted
 // 22:32 with fixes). The values are the "df at evidence M=5e8" column of the controller's A6 calibration record
 // rng-work/a25-8-build-notes/WAVE2-CAL-RUN.md (sha256 3cd57783…, 26/26 PASS, results c7779a56…, worktree e1d802e).
+// Rows #2..#11 (randomInt/runs min-1-max-38 .. shuffle/runs/lehmer-52) were recalibrated for L-R5-1 at their minimal
+// M_cal (lumped layout = the one at M = 5e8) and verified by rng-work/a25-8-build-notes/WAVE2-LR51-VERIFY.md (sha256
+// 4d4de2c1…, 10/10 PASS, results WAVE2-LR51-RESULTS.json sha256 77d773e8…, code 13e4075; DECISIONS 12:37): df
+// 9,9,10,10,10,9,9,10,10,10, unchanged, so no value and no DF_TABLE_SHA256 change. Results archived in
+// /workspace/rng-backup/calibration-run-w2-lr51 and rng-work/a25-8-build-notes/WAVE2-LR51-RESULTS.json.
 export const WAVE2_DF = Object.freeze({
   'randomInt/runs/min-0-max-2': Object.freeze({ df: 1, M: 500000000 }),
   'randomInt/runs/min-1-max-7': Object.freeze({ df: 5, M: 500000000 }),
