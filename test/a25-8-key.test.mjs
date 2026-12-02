@@ -64,7 +64,7 @@ test('O-2 production binding: start draws once, resume reads the file, complete 
     drawKey: (g) => { draws += 1; drawn = Buffer.from(evidenceRunKey(g, { env: {}, ev: { token: (x) => `tok-${x.n}` } })); return Buffer.from(drawn); },
     writeKey: writeKeyFile, readKey: readKeyFile, destroyKey: destroyKeyFile,
     grantView: () => E.grantView(), runSession: async (o) => { if (killAt-- > 0) return { status: 'stopped-for-test' }; return SUP.runSession({ ...o, tickMs: 20 }); },
-    readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
+    readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm, bootId: () => 'boot-1',
     bind: () => ({ binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }),
   };
   const a = await startOrResume({ cmd: 'start', runDir, mirrorDir, plan: planPath }, deps);
@@ -146,7 +146,7 @@ function mcRun(tag) {
     drawKey: (g) => Buffer.from(evidenceRunKey(g, { env: {}, ev: { token: (x) => `tok-mc-${tag}-${x.n}` } })),
     writeKey: writeKeyFile, readKey: readKeyFile, destroyKey: destroyKeyFile,
     grantView: () => E.grantView(), runSession: async (o) => SUP.runSession({ ...o, ...(st.noFinalize ? { finalize: undefined } : {}), tickMs: 20 }),
-    readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
+    readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm, bootId: () => 'boot-1',
     bind: () => ({ binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }),
   };
   const ev = () => readdirSync(join(runDir, 'run')).filter((f) => f.startsWith('EVENTS.s')).sort().flatMap((f) => readFileSync(join(runDir, 'run', f), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l.split('\t')[0]));

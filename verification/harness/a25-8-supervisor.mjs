@@ -201,32 +201,42 @@ async function runSessionKeyed(opts, held) {
   for (const d of [L.run, L.ckpt, L.wal, L.payload, L.ctl, L.mirror, L.mckpt, L.mwal]) io.mkdir0700(d);
   const mono = () => { const v = seams.monoNs(); if (typeof v !== 'bigint') throw new Error('seam monoNs must return bigint'); return v; };
   const boot_now = seams.readBootId();
-  // ---- T-RES: one supervisor per run (atomic link of a lock record; a lock of a dead or other-boot pid is stale) ----
+  // ---- T-RES: one supervisor per run (acquireRunLock) ----
+  const lk = acquireRunLock(L.lock, boot_now);
+  if (!lk.ok) return { status: 'refused', why: lk.why };
+  const unlock = lk.unlock;
+  try {
+    return await sessionBody({ ...opts, keys, mac, kc, io, L, mono, boot_now, plan, seams, grant, expect, helperExpect, consumersFor, kTests, binding });
+  } finally { unlock(); }
+}
+
+// T-RES: one supervisor per run (atomic link of a lock record; a lock of a dead or other-boot pid is stale). Exported
+// for the run CLI's keyless close-out check (L-R5-3), which takes the same lock before any keyless mutation.
+// Returns { ok: true, unlock } or { ok: false, why: 'alive' | 'lock-race' }.
+export function acquireRunLock(lockPath, boot_now) {
   const lockRec = JSON.stringify({ pid: process.pid, boot_id: boot_now });
-  const tmpLock = `${L.lock}.${process.pid}`;
+  const tmpLock = `${lockPath}.${process.pid}`;
   writeFileSync(tmpLock, lockRec);
   let locked = false;
   for (let i = 0; i < 2 && !locked; i++) {
-    try { linkSync(tmpLock, L.lock); locked = true; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let raw = null, old = null; try { raw = readFileSync(L.lock, 'utf8'); old = JSON.parse(raw); } catch { /* torn lock record */ }
+    try { linkSync(tmpLock, lockPath); locked = true; } catch (e) {
+      if (e.code !== 'EEXIST') { unlinkSync(tmpLock); throw e; }
+      let raw = null, old = null; try { raw = readFileSync(lockPath, 'utf8'); old = JSON.parse(raw); } catch { /* torn lock record */ }
       // L-2: EPERM from kill(pid, 0) means the pid exists (another uid): alive. Only ESRCH is dead.
       let alive = false; if (old && old.boot_id === boot_now) { try { process.kill(old.pid, 0); alive = true; } catch (k) { alive = k.code === 'EPERM'; } }
-      if (alive) { unlinkSync(tmpLock); return { status: 'refused', why: 'alive' }; }
+      if (alive) { unlinkSync(tmpLock); return { ok: false, why: 'alive' }; }
       // L-2: take over a stale lock by an atomic rename to a private name, then check that what was renamed is the
       // record judged stale. If another starter replaced it in between, put it back and refuse (never steal a live lock).
-      const grabbed = `${L.lock}.stale.${process.pid}`;
-      try { renameSync(L.lock, grabbed); } catch (r) { if (r.code === 'ENOENT') continue; throw r; }
+      const grabbed = `${lockPath}.stale.${process.pid}`;
+      try { renameSync(lockPath, grabbed); } catch (r) { if (r.code === 'ENOENT') continue; throw r; }
       let now = null; try { now = readFileSync(grabbed, 'utf8'); } catch { now = null; }
-      if (now !== raw) { try { linkSync(grabbed, L.lock); } catch { /* a third starter holds it */ } unlinkSync(grabbed); unlinkSync(tmpLock); return { status: 'refused', why: 'lock-race' }; }
+      if (now !== raw) { try { linkSync(grabbed, lockPath); } catch { /* a third starter holds it */ } unlinkSync(grabbed); unlinkSync(tmpLock); return { ok: false, why: 'lock-race' }; }
       unlinkSync(grabbed);
     }
   }
   unlinkSync(tmpLock);
-  const unlock = () => { try { unlinkSync(L.lock); } catch { /* gone */ } };
-  try {
-    return await sessionBody({ ...opts, keys, mac, kc, io, L, mono, boot_now, plan, seams, grant, expect, helperExpect, consumersFor, kTests, binding });
-  } finally { unlock(); }
+  if (!locked) return { ok: false, why: 'lock-race' };
+  return { ok: true, unlock: () => { try { unlinkSync(lockPath); } catch { /* gone */ } } };
 }
 
 async function sessionBody(cx) {

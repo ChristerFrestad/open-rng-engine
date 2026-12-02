@@ -13,7 +13,7 @@ const deps = {
   drawKey: (g) => Buffer.from(evidenceRunKey(g, { env: {}, ev: { token: () => `tok-cli-${cfg.tag}` } })),
   writeKey: writeKeyFile, readKey: readKeyFile, destroyKey: destroyKeyFile,
   grantView: () => E.grantView(), runSession: async (o) => SUP.runSession({ ...o, ...(cfg.noFinalize ? { finalize: undefined } : {}), tickMs: 20 }),
-  readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
+  readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm, bootId: () => 'boot-1',
   bind: () => ({ binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor, seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id) }) }),
   finalizeStep: (p) => { if (p === cfg.killAt) process.kill(process.pid, 'SIGKILL'); },
 };

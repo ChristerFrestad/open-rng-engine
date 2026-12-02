@@ -7,7 +7,7 @@ import { cgroupMemoryEventsPath } from '../verification/harness/a25-8-seams-prod
 
 const doc = readFileSync('verification/a25-8-tk-limitations.md', 'utf8');
 test('T-K limitations name B-26, L-R3-3 (shared cgroup), M-B, B-20, M-C and OBS-1/2', () => {
-  for (const id of ['TKL-1 (B-26)', 'TKL-2 (L-R3-3)', 'TKL-3 (M-B)', 'TKL-4 (B-20)', 'TKL-5 (M-C)', 'TKL-6 (OBS-1/2)']) assert.ok(doc.includes(`| ${id} |`), id);
+  for (const id of ['TKL-1 (B-26)', 'TKL-2 (L-R3-3)', 'TKL-3 (M-B)', 'TKL-4 (B-20)', 'TKL-5 (M-C, M-R5-1)', 'TKL-6 (OBS-1/2)']) assert.ok(doc.includes(`| ${id} |`), id);
   assert.match(doc, /shared cgroup `\/agent`/); assert.match(doc, /NOT possible without root/);
 });
 test('L-R3-3: the own cgroup node is not writable by this uid here, so no per-run leaf can be made without root', () => {
@@ -18,6 +18,6 @@ test('L-R3-3: the own cgroup node is not writable by this uid here, so no per-ru
   if (process.getuid() !== 0 && statSync(dir).uid !== process.getuid()) assert.equal(writable, false, `${dir} writable: an own leaf would be possible; update TKL-2`);
 });
 test('TKL-5 row names the intent ordering and the unsigned marker', () => {
-  const row = doc.split('\n').find((l) => l.startsWith('| TKL-5 (M-C) |'));
-  for (const w of ['key-destroy-intent', 'intent_ref', 'key-destroyed.unsigned.json', 'chain head', 'UNSIGNED']) assert.ok(row.includes(w), w);
+  const row = doc.split('\n').find((l) => l.startsWith('| TKL-5 (M-C, M-R5-1) |'));
+  for (const w of ['key-destroy-intent', 'intent_ref', 'key-destroyed.unsigned.json', 'chain head', 'UNSIGNED', 'byte-identical in local and mirror', 'signed-not-reverified', 'pending control sign-off', 'BOTH the local and the mirror copy']) assert.ok(row.includes(w), w);
 });

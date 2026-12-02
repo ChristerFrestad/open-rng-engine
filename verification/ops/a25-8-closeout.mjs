@@ -1,20 +1,29 @@
-// A25-8 close-out (TKL-5, CoS 00:22, CONTROL-RESULT-4 64b94b77): keyless state of a run's key close-out, the unsigned
-// completion marker, and the verifier that accepts either close-out form. KEYLESS: nothing here reads the key or a MAC;
-// the signed lines were MAC-verified by the finalize session that wrote them (the key holder). Order of a finalize:
+// A25-8 close-out (TKL-5, CoS 00:22; M-R5-1 + L-R5-2..5, CoS 01:22 on CONTROL-RESULT-5 5db18b24): keyless state of a
+// run's key close-out, the unsigned completion marker, and the verifier that accepts either close-out form.
+// KEYLESS: nothing here reads the key or checks a MAC. Order of a finalize (supervisor, with the key):
 //   1. compose + final verify + composition.json (once);  2. MACed key-destroy-intent {key_commit, composition_sha256,
 //   key_dev, key_ino}, fsynced local + mirror;  3. zero-overwrite + fsync, unlink + dir fsync;  4. MACed key-destroyed
-//   {intent_ref: {seq, tag}}. A crash between 2 and 4 is recovered on resume: key intact -> redo 3-4 (signed);
-//   key zeroed or absent -> unsigned marker run/key-destroyed.unsigned.json (outside the MAC chain).
+//   {intent_ref: {seq, tag}}. A crash between 2 and 4 is recovered on resume: key intact -> redo 3-4 (MAC-verified by
+//   the session); key zeroed or absent -> unsigned marker run/key-destroyed.unsigned.json (outside the MAC chain).
+// M-R5-1: the keyless path acts only on lines in the keyless view: the per-session prefix that is BYTE-IDENTICAL in the
+// local and the mirror EVENTS (G-N1), well formed, with contiguous seq and this run_id. A close-out line anywhere else
+// (local-only, mirror-only, after a defect) is HOLD close-out-unverified. The keyless path never reports "signed": a
+// key-destroyed line seen keylessly is "signed-not-reverified". Residual (TKL-5 row): once the key is gone nobody can
+// re-verify the MAC chain; whoever can write both copies can still forge a close-out (both forms).
 import { existsSync, readdirSync, readFileSync, lstatSync, openSync, writeSync, fsyncSync, closeSync, linkSync, unlinkSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { createHash } from 'node:crypto';
+import { KINDS } from '../harness/a25-8-events.mjs';
 
 export const MARKER = 'key-destroyed.unsigned.json';
 export const KEYLESS_HOLD = 'keyless-hold.json';
+export const PENDING_SIGNOFF = 'closeout-pending-signoff.json';
 const KEY_BYTES = 32;
 const sha = (b) => createHash('sha256').update(b).digest('hex');
+const CLOSE_KINDS = new Set(['key-destroy-intent', 'key-destroyed']);
 
-// EVENTS lines of the local run dir as { o, tag } (complete lines only; a torn tail is ignored, as readLog does).
+// EVENTS lines of the local run dir as { o, tag } (complete lines only). Diagnostics only: the keyless decision uses
+// keylessView, never this.
 export function rawEvents(runRun) {
   const files = existsSync(runRun) ? readdirSync(runRun).filter((f) => /^EVENTS\.s\d+$/.test(f)).sort((a, b) => Number(a.slice(8)) - Number(b.slice(8))) : [];
   const out = [];
@@ -24,14 +33,44 @@ export function rawEvents(runRun) {
   }
   return out;
 }
+const parseLine = (l) => {
+  const i = l.lastIndexOf('\t'); if (i < 0) return null;
+  const tag = l.slice(i + 1); if (!/^[0-9a-f]{64}$/.test(tag)) return null;
+  let o; try { o = JSON.parse(l.slice(0, i)); } catch { return null; }
+  return o && typeof o === 'object' ? { o, tag } : null;
+};
+// The keyless view (M-R5-1). For each session s (local EVENTS.s<s>), the lines byte-identical in local and mirror up to
+// the first difference; a session's view continues only if the previous one ended cleanly at the end of both copies'
+// common prefix (as readLog: the next session starts at the common head). Each line must parse, carry a 64-hex tag,
+// seq = its index from 0 and this run_id, and a known kind. Returns { events, unverified, diverged }: unverified are the
+// parsable lines outside the view (either copy); diverged = two copies differ before the tail (readLog would throw).
+export function keylessView(runRun, mirrorDir, run_id) {
+  const events = []; const unverified = []; let diverged = false; let stop = false;
+  for (let s = 1; existsSync(join(runRun, `EVENTS.s${s}`)); s++) {
+    const rd = (p) => { if (!existsSync(p)) return []; const t = readFileSync(p, 'utf8'); const ls = t.split('\n'); ls.pop(); return ls; };
+    const a = rd(join(runRun, `EVENTS.s${s}`)); const b = mirrorDir ? rd(join(mirrorDir, `EVENTS.s${s}`)) : [];
+    let n = 0;
+    if (!stop) {
+      while (n < a.length && n < b.length && a[n] === b[n]) {
+        const x = parseLine(a[n]);
+        if (!x || x.o.seq !== events.length || x.o.run_id !== run_id || !KINDS.includes(x.o.kind)) { stop = true; break; }
+        events.push({ ...x, raw: a[n] }); n += 1;
+      }
+      if (!stop && n < Math.min(a.length, b.length)) { diverged = true; stop = true; }
+      if (!stop && Math.abs(a.length - b.length) > 1) { diverged = true; stop = true; }
+    }
+    for (const l of [...a.slice(n), ...b.slice(n)]) { const x = parseLine(l); if (x) unverified.push(x); }
+  }
+  return { events, unverified, diverged };
+}
 // Key file state, keyless: intact = 0400 regular 32 B, not all zero; zeroed = 32 B all zero (step 3 overwrite done);
-// absent; unexpected = anything else (symlink, other size, nlink > 1).
+// absent; unexpected = anything else (symlink, other size, nlink > 1). The bytes read for the zero test are wiped.
 export function keyFileState(p) {
   let st; try { st = lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return { state: 'absent' }; throw e; }
   const base = { dev: st.dev, ino: st.ino, mode: st.mode & 0o777, size: st.size, nlink: st.nlink };
   if (!st.isFile() || st.size !== KEY_BYTES || st.nlink !== 1) return { state: 'unexpected', ...base };
   let zero = false;
-  if ((st.mode & 0o400) !== 0) { try { zero = readFileSync(p).every((b) => b === 0); } catch { return { state: 'unexpected', ...base }; } }
+  if ((st.mode & 0o400) !== 0) { let b = null; try { b = readFileSync(p); zero = b.every((x) => x === 0); } catch { return { state: 'unexpected', ...base }; } finally { b?.fill(0); } }
   if (zero) return { state: 'zeroed', ...base };
   return { state: (st.mode & 0o777) === 0o400 ? 'intact' : 'unexpected', ...base };
 }
@@ -61,70 +100,98 @@ function writeOnce(path, bytes) {
   return 'written';
 }
 
-// The verifier: the close-out is valid in exactly one of two forms.
-//  signed:   a key-destroyed line whose composition equals composition.json and, if it carries intent_ref, refers to a
-//            key-destroy-intent line (same seq and tag, same composition and key_commit); the key file is absent.
-//  unsigned: no key-destroyed line; the key-destroy-intent line is the head of the chain (no line after it); the marker's
-//            intent_seq / intent_tag / composition_sha256 equal that line and composition.json; the key file is absent.
+// Lines that may follow the intent before key-destroyed (or stand after it as the head in the unsigned form): the
+// sessions of a finalize redo (L-R5-2) and a dropped torn tail at their start. After key-destroyed: its session-end
+// and later refusals (a session that found the run finalized).
+const isRedo = (o) => (o.kind === 'session' && o.cause === 'finalize') || o.kind === 'events-tail-dropped';
+const isAfterKd = (o) => (o.kind === 'session-end' && o.reason === 'finalized') || o.kind === 'refused' || o.kind === 'events-tail-dropped';
+// The verifier (L-R5-4 strict). events: the keyless view. Exactly one form is valid:
+//  signed-not-reverified: exactly one intent and one key-destroyed; key-destroyed after the intent with only redo lines
+//    between, intent_ref = {seq, tag} of the intent, same key_commit and composition (= composition.json); only
+//    session-end finalized / refused / tail-dropped after it; no marker; key file absent.
+//  unsigned-marker: exactly one intent, no key-destroyed, the intent the head (redo lines after it allowed); the marker's
+//    intent_seq / intent_tag / composition_sha256 equal the intent and composition.json; key file absent.
 export function verifyCloseOut({ events, compositionSha256, keyState, marker }) {
-  const kd = events.filter((x) => x.o.kind === 'key-destroyed');
-  const intents = events.filter((x) => x.o.kind === 'key-destroy-intent');
+  const kdI = events.flatMap((x, i) => (x.o.kind === 'key-destroyed' ? [i] : []));
+  const inI = events.flatMap((x, i) => (x.o.kind === 'key-destroy-intent' ? [i] : []));
   if (keyState !== 'absent') return { ok: false, why: `key file ${keyState}` };
   if (typeof compositionSha256 !== 'string') return { ok: false, why: 'no composition.json' };
-  if (kd.length > 1 || intents.length > 1) return { ok: false, why: 'more than one close-out line' };
-  if (kd.length === 1) {
-    const k = kd[0].o;
-    if (k.composition_sha256 !== compositionSha256) return { ok: false, why: 'signed key-destroyed composition differs' };
-    if (k.intent_ref) {
-      const it = intents[0];
-      if (!it || it.o.seq !== k.intent_ref.seq || it.tag !== k.intent_ref.tag) return { ok: false, why: 'intent_ref does not match the intent line' };
-      if (it.o.composition_sha256 !== compositionSha256 || it.o.key_commit !== k.key_commit) return { ok: false, why: 'intent and key-destroyed differ' };
-    }
-    return { ok: true, form: 'signed' };
+  if (kdI.length > 1 || inI.length > 1) return { ok: false, why: 'more than one close-out line' };
+  if (inI.length !== 1) return { ok: false, why: kdI.length ? 'key-destroyed without a key-destroy-intent' : 'no close-out line' };
+  const ii = inI[0]; const it = events[ii];
+  if (it.o.composition_sha256 !== compositionSha256) return { ok: false, why: 'intent composition differs from composition.json' };
+  if (kdI.length === 1) {
+    const ki = kdI[0]; const k = events[ki].o;
+    if (marker) return { ok: false, why: 'a marker next to a key-destroyed line' };
+    if (ki < ii) return { ok: false, why: 'key-destroyed before the intent' };
+    if (!events.slice(ii + 1, ki).every((x) => isRedo(x.o))) return { ok: false, why: 'lines other than a finalize redo between intent and key-destroyed' };
+    if (!events.slice(ki + 1).every((x) => isAfterKd(x.o))) return { ok: false, why: 'key-destroyed is not the head of the chain' };
+    if (!k.intent_ref || k.intent_ref.seq !== it.o.seq || k.intent_ref.tag !== it.tag) return { ok: false, why: 'intent_ref does not match the intent line' };
+    if (k.key_commit !== it.o.key_commit || k.composition_sha256 !== compositionSha256) return { ok: false, why: 'intent and key-destroyed differ' };
+    return { ok: true, form: 'signed-not-reverified' };
   }
-  if (intents.length !== 1) return { ok: false, why: 'no close-out line' };
-  const it = intents[0];
-  if (events.at(-1) !== it) return { ok: false, why: 'intent is not the head of the chain' };
+  if (!events.slice(ii + 1).every((x) => isRedo(x.o))) return { ok: false, why: 'intent is not the head of the chain' };
   if (!marker) return { ok: false, why: 'no unsigned marker' };
-  if (marker.intent_seq !== it.o.seq || marker.intent_tag !== it.tag || marker.composition_sha256 !== it.o.composition_sha256 || it.o.composition_sha256 !== compositionSha256) return { ok: false, why: 'marker does not match the intent' };
+  if (marker.intent_seq !== it.o.seq || marker.intent_tag !== it.tag || marker.composition_sha256 !== it.o.composition_sha256) return { ok: false, why: 'marker does not match the intent' };
   return { ok: true, form: 'unsigned-marker' };
 }
 
-// Pre-read state (L-R4-1): classify before any key read. Returns one of
-//   { state: 'normal' }                       key file present, no close-out pending: read the key and run a session
-//   { state: 'intent-key-intact' }            TKL-5 before step 3: read the key, the finalize session redoes 3-4 (signed)
-//   { state: 'finalized', form }              nothing to do (form signed | unsigned-marker; marker written here if due)
-//   { state: 'hold', why }                    a named keyless HOLD (written to run/keyless-hold.json), never a raw error
-export function closeOutState(runDir, keyPath, { mutate = true } = {}) {
+// Pre-read state (L-R4-1), keyless. The caller (run CLI) holds the run lock when mutate is true (L-R5-3). Returns
+//   { state: 'normal' }              key file present, no close-out pending: read the key and run a session
+//   { state: 'intent-key-intact' }   TKL-5 before step 3: read the key; the finalize session redoes 3-4 (MAC-verified)
+//   { state: 'finalized', form, signoff }  nothing to do. form signed-not-reverified | unsigned-marker (marker written
+//                                    here when due). signoff 'in-session' when the view holds the finalize session's own
+//                                    session-end finalized after key-destroyed; else 'pending-control-signoff' (also
+//                                    written to run/closeout-pending-signoff.json): the composition does not count as
+//                                    evidence until control signs it off (CoS 01:22, M-R5-1 (c)).
+//   { state: 'hold', why }           a named keyless HOLD (run/keyless-hold.json), never a raw error
+export function closeOutState(runDir, keyPath, { mirrorDir, run_id, mutate = true } = {}) {
   const runRun = join(runDir, 'run');
-  const events = rawEvents(runRun);
   const ks = keyFileState(keyPath);
+  const hold = (why, detail = {}) => {
+    if (mutate) { try { writeOnce(join(runRun, KEYLESS_HOLD), Buffer.from(JSON.stringify({ kind: 'keyless-hold', cause: why, ...detail, key_state: ks.state }) + '\n')); } catch { /* an earlier keyless hold stays */ } }
+    return { state: 'hold', why, ...detail };
+  };
+  if (typeof run_id !== 'string' || typeof mirrorDir !== 'string') return hold('closeout-config', { detail: 'run_id and mirrorDir are required' });
+  const view = keylessView(runRun, mirrorDir, run_id);
+  const events = view.events;
   const compPath = join(runRun, 'composition.json');
   const compSha = existsSync(compPath) ? sha(readFileSync(compPath)) : null;
   const markerPath = join(runRun, MARKER);
-  const marker = existsSync(markerPath) ? JSON.parse(readFileSync(markerPath, 'utf8')) : null;
-  const hasKd = events.some((x) => x.o.kind === 'key-destroyed');
+  let marker = null;
+  if (existsSync(markerPath)) { try { marker = JSON.parse(readFileSync(markerPath, 'utf8')); } catch { return hold('marker-invalid', { detail: 'key-destroyed.unsigned.json is not valid JSON' }); } }
+  if (view.diverged) return hold('events-diverged', { detail: 'local and mirror EVENTS differ before the tail' });
+  const stray = view.unverified.filter((x) => CLOSE_KINDS.has(x.o.kind));
+  // With the key intact the session (MAC, G-N1) decides; a stray line is then a dropped tail or caught by the MAC.
+  // Without it, a close-out line outside the view is never acted on (a crash between the local and the mirror append
+  // of a close-out line also lands here: named, operator review).
+  if (stray.length && ks.state !== 'intact') return hold('close-out-unverified', { detail: `${stray.length} close-out line(s) outside the byte-identical local+mirror chain (kinds ${[...new Set(stray.map((x) => x.o.kind))].join(',')})` });
+  const kd = events.find((x) => x.o.kind === 'key-destroyed') ?? null;
   const intent = events.filter((x) => x.o.kind === 'key-destroy-intent').at(-1) ?? null;
-  const hold = (why, detail = {}) => {
-    if (mutate) { try { writeOnce(join(runRun, KEYLESS_HOLD), Buffer.from(JSON.stringify({ kind: 'keyless-hold', cause: why, ...detail, key_state: ks.state, events: events.length }) + '\n')); } catch { /* an earlier keyless hold stays */ } }
-    return { state: 'hold', why, ...detail };
+  const finalized = (form) => {
+    const ki = events.indexOf(kd);
+    const inSession = form === 'signed-not-reverified' && events.slice(ki + 1).some((x) => x.o.kind === 'session-end' && x.o.reason === 'finalized');
+    const signoff = inSession ? 'in-session' : 'pending-control-signoff';
+    if (!inSession && mutate) writeOnce(join(runRun, PENDING_SIGNOFF), Buffer.from(JSON.stringify({ kind: 'closeout-pending-signoff', form, composition_sha256: compSha, intent_seq: intent?.o.seq ?? null }) + '\n'));
+    return { state: 'finalized', form, signoff };
   };
-  if (hasKd || marker) {
-    const v = verifyCloseOut({ events, compositionSha256: compSha, keyState: ks.state === 'zeroed' ? 'zeroed' : ks.state, marker });
-    return v.ok ? { state: 'finalized', form: v.form } : hold('close-out-invalid', { detail: v.why });
+  if (kd || marker) {
+    const v = verifyCloseOut({ events, compositionSha256: compSha, keyState: ks.state, marker });
+    return v.ok ? finalized(v.form) : hold('close-out-invalid', { detail: v.why });
   }
   if (intent) {
     if (ks.state === 'intact') return { state: 'intent-key-intact' };
     if (ks.state === 'zeroed' || ks.state === 'absent') {
-      if (events.at(-1) !== intent) return hold('intent-not-head', { detail: `last line ${events.at(-1).o.kind}` });
-      if (intent.o.composition_sha256 !== compSha) return hold('intent-composition-mismatch');
       if (intent.o.key_dev !== undefined && ks.state === 'zeroed' && (ks.dev !== intent.o.key_dev || ks.ino !== intent.o.key_ino)) return hold('intent-key-file-mismatch');
+      const m = { kind: 'key-destroyed-unsigned', intent_seq: intent.o.seq, intent_tag: intent.tag, composition_sha256: intent.o.composition_sha256, observed: ks.state, key_dev: ks.dev ?? intent.o.key_dev ?? null, key_ino: ks.ino ?? intent.o.key_ino ?? null };
+      // L-R5-5: validate the would-be close-out (key as it will be: absent) BEFORE any unlink or write.
+      const pre = verifyCloseOut({ events, compositionSha256: compSha, keyState: 'absent', marker: m });
+      if (!pre.ok) return hold(/head/.test(pre.why) ? 'intent-not-head' : /composition/.test(pre.why) ? 'intent-composition-mismatch' : 'close-out-invalid', { detail: pre.why });
       if (!mutate) return { state: 'finalize-unsigned-due', observed: ks.state };
       if (ks.state === 'zeroed') { unlinkSync(keyPath); const dfd = openSync(dirname(keyPath), 'r'); try { fsyncSync(dfd); } finally { closeSync(dfd); } }
-      const m = { kind: 'key-destroyed-unsigned', intent_seq: intent.o.seq, intent_tag: intent.tag, composition_sha256: intent.o.composition_sha256, observed: ks.state, key_dev: ks.dev ?? intent.o.key_dev ?? null, key_ino: ks.ino ?? intent.o.key_ino ?? null };
       writeOnce(markerPath, Buffer.from(JSON.stringify(m) + '\n'));
       const v = verifyCloseOut({ events, compositionSha256: compSha, keyState: keyFileState(keyPath).state, marker: m });
-      return v.ok ? { state: 'finalized', form: v.form, observed: ks.state } : hold('close-out-invalid', { detail: v.why });
+      return v.ok ? { ...finalized(v.form), observed: ks.state } : hold('close-out-invalid', { detail: v.why });
     }
     if (ks.state === 'unexpected' && ks.mode === 0o600 && ks.size === KEY_BYTES && ks.nlink === 1) return hold('intent-key-not-zeroed', { detail: 'key file 0600 and not zero after the intent (crash between chmod and overwrite): operator review; chmod 0400 lets a resume redo the signed destroy' });
     return hold('key-file-unexpected', { detail: JSON.stringify(ks) });

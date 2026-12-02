@@ -10,7 +10,7 @@ import * as E from './fixtures/a25-8-sup-env.mjs';
 import { keyPath } from '../verification/harness/a25-8-key.mjs';
 import { FINALIZE_STEPS } from '../verification/harness/a25-8-supervisor.mjs';
 import { keyPathOf } from '../verification/ops/a25-8-run.mjs';
-import { closeOutState, verifyCloseOut, rawEvents, keyFileState, MARKER } from '../verification/ops/a25-8-closeout.mjs';
+import { closeOutState, verifyCloseOut, keylessView, keyFileState, MARKER, PENDING_SIGNOFF } from '../verification/ops/a25-8-closeout.mjs';
 
 const SCR = join(E.ROOT, 'test-scratch-a25-8-tkl5');
 mkdirSync(SCR, { recursive: true });
@@ -25,7 +25,7 @@ function newRun(tag) {
     const p = spawnSync(process.execPath, [DRIVER, JSON.stringify({ cmd, runDir, mirrorDir, planPath, tag, ...extra })], { encoding: 'utf8', timeout: 120000 });
     return { signal: p.signal, status: p.status, out: p.stdout ? (() => { try { return JSON.parse(p.stdout); } catch { return null; } })() : null, err: p.stderr };
   };
-  const ev = () => rawEvents(join(runDir, 'run'));
+  const ev = () => keylessView(join(runDir, 'run'), mirrorDir, plan.run_id).events;
   return { d, runDir, mirrorDir, plan, cli, ev, kp: keyPath(runDir, plan.run_id), comp: join(runDir, 'run', 'composition.json'), marker: join(runDir, 'run', MARKER) };
 }
 const startComplete = (r) => { const a = r.cli('start', { noFinalize: true }); assert.equal(a.out?.status, 'complete', a.err); assert.ok(existsSync(r.kp)); };
@@ -47,12 +47,12 @@ test('TKL-5: a clean finalize writes intent then key-destroyed with intent_ref; 
   // the intent line is fsynced local + mirror (same bytes in the mirror EVENTS file)
   const mirrorText = readdirSync(r.mirrorDir).filter((f) => f.startsWith('EVENTS.s')).map((f) => readFileSync(join(r.mirrorDir, f), 'utf8')).join('');
   assert.ok(mirrorText.includes(e[i].tag), 'intent line in the mirror');
-  assert.deepEqual(verify(r), { ok: true, form: 'signed' });
+  assert.deepEqual(verify(r), { ok: true, form: 'signed-not-reverified' });
   assert.equal(existsSync(r.marker), false);
 });
 
 // Kill at each step; the next resume (no kill) must close out, in the expected form, exactly once.
-const EXPECT = { composed: { form: 'signed', intents: 1 }, intent: { form: 'signed', intents: 1 }, zeroed: { form: 'unsigned-marker', observed: 'zeroed' }, unlinked: { form: 'unsigned-marker', observed: 'absent' }, signed: { form: 'signed' } };
+const EXPECT = { composed: { form: 'signed-not-reverified', intents: 1 }, intent: { form: 'signed-not-reverified', intents: 1 }, zeroed: { form: 'unsigned-marker', observed: 'zeroed' }, unlinked: { form: 'unsigned-marker', observed: 'absent' }, signed: { form: 'signed-not-reverified' } };
 for (const step of FINALIZE_STEPS) {
   test(`TKL-5 kill at '${step}': the next resume closes out (${EXPECT[step].form})`, () => {
     const r = newRun(`k-${step}`); startComplete(r);
@@ -66,7 +66,7 @@ for (const step of FINALIZE_STEPS) {
     assert.equal(b.out.composition_sha256, sha(readFileSync(r.comp)));
     const post = r.ev();
     assert.equal(post.filter((x) => x.o.kind === 'key-destroy-intent').length, 1, 'exactly one intent');
-    assert.equal(post.filter((x) => x.o.kind === 'key-destroyed').length, EXPECT[step].form === 'signed' ? 1 : 0);
+    assert.equal(post.filter((x) => x.o.kind === 'key-destroyed').length, EXPECT[step].form === 'signed-not-reverified' ? 1 : 0);
     assert.ok(!post.some((x) => x.o.kind === 'sup-exit' || x.o.kind === 'finding'));
     assert.equal(existsSync(r.kp), false, 'key file gone');
     const v = verify(r); assert.deepEqual(v, { ok: true, form: EXPECT[step].form });
@@ -96,13 +96,13 @@ test('TKL-5 verifier: refuses a marker that does not match, an intent that is no
   assert.match(verifyCloseOut({ events: [...events, { o: { kind: 'hb', seq: 999 }, tag: 'x' }], compositionSha256: cs, keyState: 'absent', marker: m }).why, /head of the chain/);
   // signed form: intent_ref must match the intent line
   const kd = { o: { kind: 'key-destroyed', key_commit: it.o.key_commit, composition_sha256: cs, intent_ref: { seq: it.o.seq, tag: it.tag } }, tag: 'y' };
-  assert.deepEqual(verifyCloseOut({ events: [...events, kd], compositionSha256: cs, keyState: 'absent', marker: null }), { ok: true, form: 'signed' });
+  assert.deepEqual(verifyCloseOut({ events: [...events, kd], compositionSha256: cs, keyState: 'absent', marker: null }), { ok: true, form: 'signed-not-reverified' });
   assert.equal(verifyCloseOut({ events: [...events, { ...kd, o: { ...kd.o, intent_ref: { seq: it.o.seq, tag: '1'.repeat(64) } } }], compositionSha256: cs, keyState: 'absent', marker: null }).ok, false);
   // the keyless pre-check refuses (named HOLD) when the intent is not the head
   const r2 = newRun('vfy2'); startComplete(r2);
   assert.equal(r2.cli('resume', { killAt: 'zeroed' }).signal, 'SIGKILL');
   writeFileSync(r2.comp, '{"other":1}');
-  const s = closeOutState(r2.runDir, r2.kp);
+  const s = closeOutState(r2.runDir, r2.kp, { mirrorDir: r2.mirrorDir, run_id: r2.plan.run_id });
   assert.equal(s.state, 'hold'); assert.equal(s.why, 'intent-composition-mismatch');
   assert.ok(existsSync(r2.kp), 'zeroed key file kept on a refusal'); assert.equal(existsSync(r2.marker), false);
   assert.ok(existsSync(join(r2.runDir, 'run', 'keyless-hold.json')));
@@ -141,5 +141,5 @@ test('L-R4-2: a stale composition temp from a crashed finalize (old pid suffix) 
   for (const n of [1, 2, 7, 42, 100, 4096]) writeFileSync(`${r.comp}.tmp.${n}`, '{"torn');
   const b = r.cli('resume'); assert.equal(b.out?.finalized, true, `${JSON.stringify(b.out)} ${b.err}`);
   assert.ok(!readdirSync(join(r.runDir, 'run')).some((f) => f.includes('composition.json.tmp')), 'stale temps removed');
-  assert.deepEqual(verify(r), { ok: true, form: 'signed' });
+  assert.deepEqual(verify(r), { ok: true, form: 'signed-not-reverified' });
 });

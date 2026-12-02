@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { STOP_REASONS } from '../harness/a25-8-stop-decision.mjs';
 import { eventsView } from './a25-8-resume-watchdog.mjs';
 import { closeOutState, keyFileState, tmpName, cleanStaleTmp } from './a25-8-closeout.mjs';
+import { acquireRunLock, layout } from '../harness/a25-8-supervisor.mjs';
 // The K-b key path (same as a25-8-key.mjs keyPath; that module is loaded lazily with the grant).
 export const keyPathOf = (runDir, run_id) => join(runDir, 'keys', `${run_id}.key`);
 
@@ -73,7 +74,7 @@ export async function prodDeps() {
   const SP = await import('../harness/a25-8-seams-prod.mjs');
   const SUP = await import('../harness/a25-8-supervisor.mjs');
   return {
-    withGrant: withEvidenceGrant, drawKey: K.evidenceRunKey, writeKey: K.writeKeyFile, readKey: K.readKeyFile, destroyKey: K.destroyKeyFile,
+    withGrant: withEvidenceGrant, bootId: SP.readBootId, drawKey: K.evidenceRunKey, writeKey: K.writeKeyFile, readKey: K.readKeyFile, destroyKey: K.destroyKeyFile,
     grantView: SL.liveGrant, runSession: SUP.runSession, readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm,
     bind: (plan, runDir) => {
       const clone = SL.pinnedCloneState(RP.ROOT, plan.pinned ?? null);
@@ -103,12 +104,17 @@ export async function startOrResume(o, deps = null) {
     let key;
     if (o.cmd === 'start') { key = d.drawKey(g); d.writeKey(o.runDir, plan.run_id, key); writeFileSync(runConfigPath(o.runDir), JSON.stringify(cfg), { flag: 'wx', mode: 0o600 }); }
     else {
-      // TKL-5 + L-R4-1: a keyless close-out check before any key read. A finalized run (signed, or intent + unsigned
-      // marker, which is written here when due) has nothing to do; a named state is a keyless HOLD, never a raw ENOENT.
-      const co = closeOutState(o.runDir, keyPathOf(o.runDir, plan.run_id));
+      // TKL-5 + L-R4-1 + M-R5-1: a keyless close-out check before any key read, under the T-RES run lock (L-R5-3). A
+      // finalized run (keyless view: signed-not-reverified, or intent + unsigned marker, written here when due) has
+      // nothing to do, and is never reported as "signed"; a named state is a keyless HOLD, never a raw ENOENT.
+      const boot = d.bootId ? d.bootId() : readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      const lk = acquireRunLock(layout(o.runDir, cfg.mirror_dir).lock, boot);
+      if (!lk.ok) return { status: 'refused', why: lk.why, keyless: true };
+      let co;
+      try { co = closeOutState(o.runDir, keyPathOf(o.runDir, plan.run_id), { mirrorDir: cfg.mirror_dir, run_id: plan.run_id }); } finally { lk.unlock(); }
       if (co.state === 'finalized') {
         const cp = join(o.runDir, 'run', 'composition.json');
-        return { status: 'complete', finalized: true, key_destroyed: true, close_out: co.form, ...(co.observed ? { observed: co.observed } : {}), composition_sha256: createHash('sha256').update(readFileSync(cp)).digest('hex') };
+        return { status: 'complete', finalized: true, key_destroyed: true, close_out: co.form, signoff: co.signoff, ...(co.observed ? { observed: co.observed } : {}), composition_sha256: createHash('sha256').update(readFileSync(cp)).digest('hex') };
       }
       if (co.state === 'hold') return { status: 'hold', why: co.why, detail: co.detail ?? null, keyless: true };
       key = d.readKey(o.runDir, plan.run_id); // resume never draws

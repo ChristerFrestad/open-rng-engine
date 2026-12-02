@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync
 import { join } from 'node:path';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { keyPath } from '../verification/harness/a25-8-key.mjs';
-import { rawEvents, KEYLESS_HOLD } from '../verification/ops/a25-8-closeout.mjs';
+import { keylessView, KEYLESS_HOLD } from '../verification/ops/a25-8-closeout.mjs';
 import { eventsView, decide } from '../verification/ops/a25-8-resume-watchdog.mjs';
 
 const SCR = join(E.ROOT, 'test-scratch-a25-8-prekey');
@@ -23,7 +23,7 @@ function newRun(tag) {
     let out = null; try { out = JSON.parse(p.stdout); } catch { /* none */ }
     return { signal: p.signal, status: p.status, out, err: p.stderr };
   };
-  const r = { d, runDir, mirrorDir, plan, cli, ev: () => rawEvents(join(runDir, 'run')), kp: keyPath(runDir, plan.run_id), comp: join(runDir, 'run', 'composition.json'), hold: join(runDir, 'run', KEYLESS_HOLD) };
+  const r = { d, runDir, mirrorDir, plan, cli, ev: () => keylessView(join(runDir, 'run'), mirrorDir, plan.run_id).events, kp: keyPath(runDir, plan.run_id), comp: join(runDir, 'run', 'composition.json'), hold: join(runDir, 'run', KEYLESS_HOLD) };
   const a = cli('start', { noFinalize: true }); assert.equal(a.out?.status, 'complete', a.err);
   return r;
 }
@@ -43,7 +43,7 @@ test('L-R4-1 (a): a finalized run: resume says finalized, writes nothing, no ENO
   const r = newRun('fin');
   assert.equal(r.cli('resume').out.finalized, true); assert.equal(existsSync(r.kp), false);
   const n = r.ev().length; const b = r.cli('resume');
-  assert.equal(b.status, 0, b.err); assert.equal(b.out.finalized, true); assert.equal(b.out.close_out, 'signed');
+  assert.equal(b.status, 0, b.err); assert.equal(b.out.finalized, true); assert.equal(b.out.close_out, 'signed-not-reverified'); assert.equal(b.out.signoff, 'in-session');
   assert.equal(r.ev().length, n); assert.equal(existsSync(r.hold), false);
 });
 test('L-R4-1 (b): pre-intent TKL-5 state (key gone, composition present, last session finalize, no close-out line) -> HOLD tkl5-unsigned-close-out', () => {
