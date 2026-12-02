@@ -147,3 +147,21 @@ pages) -> CPO -> HoQ ruling -> statistic code with fixtures (circular identity; 
 psi2_2 = 1.2, del psi2 = 1.6, P-value1 = 0.808792; brute-force small-d cyclic enumeration of the exact null mean of
 del psi2_t; a period-2 or constant category stream is red) -> A6 calibration (§4) -> Quant calibration review -> HoQ close ->
 df-table entries. This note stops before the Quant check.
+
+## 8. CoS rulings 03:07 (on WAVE3-CHECK-RESULT 2dd28661, all items CONFIRMED) and the statistic code
+The tables in §2 and §3 above are the design as checked; this section records what the code implements
+(verification/statistic/wave3-statistic.mjs, pinned by test/wave3-statistic.test.mjs). Still no calibration and no
+df-table entry; the wave-3 calibration release waits for the controller's w3mc2 rows to agree.
+- **Q-W3-1: the prime condition is dropped** (no cited source requires it; Quant simulated composite d = 4, 6, 16, 256).
+  The code requires only d | r (exact categories, C1). The rows keep their design d except the two below.
+- **L-W3-1 amended:** [0,2^32) and [0,2^48) use **d = 256 (the top byte), t = 2**: k = 65536, df = 65280, n_cal = 10^7,
+  lambda 152.6 at n_cal and 15258.8 at n = 10^9, layout(n_cal) = layout(10^9). The low 24 (40) bits are still unseen
+  by this entry (named; the other entries of these configs read them).
+- **Q-W3-2: every other row keeps its design t** (higher-order coverage). Prereg K is unchanged; no entry is added.
+- **L-W3-5 (lag-1 power; the ruling's "L-W3-2", renumbered because L-W3-2 is the Lehmer-52 row above):** with t > 2 the
+  first difference is weaker against lag-1 dependence than t = 2 would be (Quant: MDD80 for d = 2 is 1.10e-3 at t = 16
+  against 1.62e-4 at t = 2; d = 3 8.15e-4 against 1.29e-4). Lag-1 dependence is covered by the wave-2 serial
+  entries (serial-correlation, lag-1 pairs) for the same configs.
+- Code fixtures (§7): the circular identity; the NIST §2.11 example (del = 1.6, P-value1 0.808792); exact null mean
+  E[del] = df by full enumeration (d = 2, 3, 4); exact categories at every boundary (Lehmer-52 floor(rank 47/52!) by a
+  float prefix with an exact BigInt fallback); constant, period-2 and sticky streams red.
