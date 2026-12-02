@@ -468,7 +468,7 @@ catch (e) { console.log('THREW ' + e.message); }`;
   assert.equal(r.status, 1, 'the proof failure sets the exit code');
 });
 
-// L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): only the parent's own limit (ETIMEDOUT / ENOBUFS) exempts an unproven
+// L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): only the parent's own limit (ETIMEDOUT; ENOBUFS dropped by L-R12-1) exempts an unproven
 // sync child, and it still records a proof-failure note. A child that SIGNALS ITSELF before it proves (here: writes
 // stdout, then SIGTERMs itself) is the fail-closed proof failure: the hook throws and the parent's exit code is 1. 88a23a6
 // exempted every signal (the stdout came back, no proofFailures entry, exit 0). Runs in a preloaded nested parent.
@@ -486,18 +486,35 @@ console.log(out); console.log('failures=' + B.proofFailures.length + ' notes=' +
   assert.match(r.stdout, /^failures=1 notes=0$/m, r.stdout);
   assert.equal(r.status, 1, 'the self-signalled unproven child sets the exit code');
 });
-test('L-R11-1: a child stopped by the parent limit (ETIMEDOUT, ENOBUFS) before it proves is exempt but records a proof-failure note', () => {
+test('L-R11-1 / L-R12-1: a child stopped by the parent timeout (ETIMEDOUT) before it proves is exempt but records a proof-failure note', () => {
   const inner = `import { spawnSync, execFileSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
 const pre = ${JSON.stringify(PRE_PROOF)}; const res = [];
 const t = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push(t.error && t.error.code);
-const f = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { maxBuffer: 1024, env: { ...process.env, PRE_PROOF_MODE: 'flood' } }); res.push(f.error && f.error.code);
 try { execFileSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', stdio: 'pipe', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push('NO-THROW'); } catch (e) { res.push(e.code); }
 console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes ? B.proofNotes.length : null, code: process.exitCode ?? 0 }));`;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
   assert.equal(r.error, undefined, String(r.error));
-  assert.deepEqual(JSON.parse(r.stdout), { res: ['ETIMEDOUT', 'ENOBUFS', 'ETIMEDOUT'], failures: 0, notes: 3, code: 0 }, r.stderr);
-  assert.equal((r.stderr.match(/^entropy-backstop: proof-failure note: node child did not prove the backstop is loaded \((spawnSync|execFileSync) .*\); exempt: stopped by the parent's own limit \((ETIMEDOUT|ENOBUFS)\)$/gm) ?? []).length, 3, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { res: ['ETIMEDOUT', 'ETIMEDOUT'], failures: 0, notes: 2, code: 0 }, r.stderr);
+  assert.equal((r.stderr.match(/^entropy-backstop: proof-failure note: node child did not prove the backstop is loaded \((spawnSync|execFileSync) .*\); exempt: stopped by the parent's own limit \(ETIMEDOUT\)$/gm) ?? []).length, 2, r.stderr);
   assert.equal(r.status, 0, 'the exempted children do not fail the parent');
+});
+
+// L-R12-1 (CONTROL-RESULT-12 3ef65a3d; CoS 13:42): ENOBUFS is child-controlled. An unproven child that writeSyncs past the
+// DEFAULT 1 MiB maxBuffer (flood3), or past an explicit one (flood), is the fail-closed proof failure: the hook throws,
+// proofFailures gets it, the parent exits 1, and no note is recorded. 61d02ab exempted it (stdout back, a note, exit 0).
+test('L-R12-1: an unproven child that floods past maxBuffer (ENOBUFS, default and explicit) is the proof failure, not exempt', () => {
+  const inner = `import { spawnSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
+const pre = ${JSON.stringify(PRE_PROOF)}; const res = [];
+for (const [mode, o] of [['flood3', {}], ['flood', { maxBuffer: 1024 }]]) {
+  try { const r = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { ...o, env: { ...process.env, PRE_PROOF_MODE: mode } }); res.push('NO-THROW ' + (r.error && r.error.code)); }
+  catch (e) { res.push('THREW ' + e.message); }
+}
+console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes.length }));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  assert.equal(r.error, undefined, String(r.error));
+  const msg = 'THREW entropy-backstop: node child did not prove the backstop is loaded (spawnSync)';
+  assert.deepEqual(JSON.parse(r.stdout), { res: [msg, msg], failures: 2, notes: 0 }, r.stderr);
+  assert.equal(r.status, 1, 'the flooding unproven child sets the exit code');
 });
 
 // R11 proof dirs (r11-postclean-1 e5d45df4; CoS 10:53 option 2): the parent backstop removes each sync node child's

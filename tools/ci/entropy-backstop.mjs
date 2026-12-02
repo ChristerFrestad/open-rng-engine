@@ -1318,10 +1318,11 @@ function installBindingGuard() {
   }
 }
 
-// L-R10-2, narrowed by L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): only the PARENT's own limit exempts an unproven
-// sync child: the spawnSync result's r.error, or the execFileSync/execSync error, with code ETIMEDOUT (timeout) or ENOBUFS
-// (maxBuffer). A child stopped by any other signal (e.g. one it sent itself) is NOT exempt: it is the proof failure.
-const PARENT_LIMIT_CODES = new Set(['ETIMEDOUT', 'ENOBUFS']);
+// L-R10-2, narrowed by L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37) and L-R12-1 (CONTROL-RESULT-12 3ef65a3d; CoS
+// 13:42): only the PARENT's own timeout exempts an unproven sync child: the spawnSync result's r.error, or the
+// execFileSync/execSync error, with code ETIMEDOUT. ENOBUFS is NOT exempt: the child controls it (writeSync past the
+// default 1 MiB maxBuffer). A child stopped by any other signal (e.g. one it sent itself) is the proof failure.
+const PARENT_LIMIT_CODES = new Set(['ETIMEDOUT']);
 function parentLimit(x) {
   if (!x || typeof x !== 'object') return null;
   if (PARENT_LIMIT_CODES.has(x.code)) return x.code;
@@ -1353,7 +1354,7 @@ function installChildProcessHook() {
           let r, err = null;
           try { r = orig.apply(this, mapped); } catch (e) { err = e; }
           // L-R10-2 / FLAKE-MA17-1 (CoS 10:15), narrowed by L-R11-1 (CoS 12:37): a child stopped by the PARENT's own limit
-          // (ETIMEDOUT / ENOBUFS) before its preload wrote the proof is reported as that limit (the caller's own result
+          // (ETIMEDOUT only, L-R12-1) before its preload wrote the proof is reported as that limit (the caller's own result
           // or thrown error), with a proof-failure note. Any other unproven child (exit, self-signal, foreign signal) is
           // the fail-closed proof failure below.
           const lim = existsSync(proof) ? null : (parentLimit(err) ?? parentLimit(r));
