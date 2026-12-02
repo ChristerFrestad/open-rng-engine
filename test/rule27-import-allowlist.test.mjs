@@ -444,6 +444,34 @@ test('M-A17-1: a child that outlives its limit fails with an explicit TIMEOUT, n
   assert.equal(ok.stdout.trim(), 'ok');
 });
 
+// L-R10-2 / FLAKE-MA17-1 (CONTROL-RESULT-10 97230484; CoS 10:15): a child killed BEFORE its backstop preload proved
+// itself (forced: test/fixtures/pre-proof-child.cjs runs via --require, before the NODE_OPTIONS --import preload) is
+// reported as the kill (TIMEOUT / killed by signal), with the same exact messages as M-A17-1, and raises no proof alarm
+// (process.exitCode untouched). A child that EXITS without the proof stays the fail-closed proof failure.
+const PRE_PROOF = join(ROOT, 'test/fixtures/pre-proof-child.cjs');
+test('L-R10-2: a sleeper killed by its limit before it proves fails with the explicit TIMEOUT (deterministic pre-proof kill)', () => {
+  const ec = process.exitCode;
+  assert.throws(
+    () => runChecked('sleeper', ['--require', PRE_PROOF, '-e', 'setTimeout(() => {}, 30000)'], { timeoutMs: 300, env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }),
+    (e) => e instanceof assert.AssertionError && /^TIMEOUT: sleeper child killed after 300 ms \(signal SIGKILL\)/.test(e.message),
+  );
+  assert.throws(
+    () => runChecked('self-kill', ['--require', PRE_PROOF, '-e', '0'], { timeoutMs: 60_000, env: { ...process.env, PRE_PROOF_MODE: 'kill' } }),
+    (e) => e instanceof assert.AssertionError && /^CHILD-FAILED: self-kill child killed by signal SIGKILL/.test(e.message),
+  );
+  assert.equal(process.exitCode, ec, 'a killed, unproven child raises no proof alarm');
+});
+test('L-R10-2: a child that exits 0 before it proves is still the fail-closed proof failure (in its own process)', () => {
+  const lib = new URL('./run-checked-lib.mjs', import.meta.url).href;
+  const inner = `import { runChecked } from ${JSON.stringify(lib)};
+try { runChecked('pre-exit', ['--require', ${JSON.stringify(PRE_PROOF)}, '-e', '0'], { timeoutMs: 60000, env: { ...process.env, PRE_PROOF_MODE: 'exit' } }); console.log('NO-THROW'); }
+catch (e) { console.log('THREW ' + e.message); }`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.match(r.stdout, /^THREW CHILD-FAILED: pre-exit child did not run \(entropy-backstop: node child did not prove the backstop is loaded \(spawnSync\)\)$/m, `${r.stdout}\n${r.stderr}`);
+  assert.equal(r.status, 1, 'the proof failure sets the exit code');
+});
+
 // N-A18-1: a child that cannot spawn must fail with CHILD-FAILED, never as empty output. Plain node reports
 // ENOENT in r.error; under the entropy-backstop preload (npm test) the hooked spawnSync throws its own
 // fail-closed error first and marks the whole process red, so the failing spawn runs one level down, in

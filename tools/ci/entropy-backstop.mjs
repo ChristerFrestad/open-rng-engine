@@ -1230,6 +1230,12 @@ function installBindingGuard() {
   }
 }
 
+// L-R10-2: a spawnSync result or an execFileSync/execSync error for a child stopped by its limit or by a signal.
+function childKilled(x) {
+  if (!x || typeof x !== 'object') return false;
+  return x.code === 'ETIMEDOUT' || x.error?.code === 'ETIMEDOUT' || (typeof x.signal === 'string' && x.signal.length > 0);
+}
+
 function installChildProcessHook() {
   const cp = require('node:child_process');
   for (const name of ['spawn', 'spawnSync', 'fork', 'execFile', 'execFileSync', 'exec', 'execSync']) {
@@ -1244,6 +1250,11 @@ function installChildProcessHook() {
       if (sync) {
         let r, err = null;
         try { r = orig.apply(this, mapped); } catch (e) { err = e; }
+        // L-R10-2 / FLAKE-MA17-1 (CoS 10:15): a child KILLED (timeout or any signal) before its preload wrote the proof
+        // never ran user code to completion; report that kill first (the caller's own result: r.error ETIMEDOUT /
+        // r.signal, or execFileSync's thrown error), not as a proof failure. Still fail loud: status is null, nothing
+        // succeeded. A child that EXITED without the proof is still the fail-closed proof failure below.
+        if (!existsSync(proof) && (childKilled(err) || childKilled(r))) { if (err) throw err; return r; }
         if (!checkProof(proof, `${name} ${String(args[0]).slice(0, 80)}`)) throw new NativeError(`entropy-backstop: node child did not prove the backstop is loaded (${name})`);
         if (err) throw err;
         return r;
