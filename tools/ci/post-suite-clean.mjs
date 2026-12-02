@@ -6,6 +6,7 @@
 // expected output is empty. No allowlist beyond node_modules.
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
 
 // -z porcelain v1 records "XY path" (a rename adds its source as the next record, which is kept: also a leftover).
 export function parseLeftovers(z) {
@@ -27,4 +28,7 @@ function main() {
   }
   console.log('post-suite clean: 0 leftover paths (git status --porcelain --ignored --untracked-files=all; node_modules excepted)');
 }
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+// L-R10-1 (CONTROL-RESULT-10 97230484; CoS 10:15): compare real paths, so a run through a symlink (or a relative or
+// ../ path) still runs main; a check whose only job is to fail must never exit 0 silently.
+const realOrNull = (p) => { try { return realpathSync(p); } catch { return null; } };
+if (process.argv[1] && realOrNull(process.argv[1]) === realOrNull(fileURLToPath(import.meta.url))) main();

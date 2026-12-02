@@ -2,7 +2,7 @@
 // under os.tmpdir(): clean and node_modules pass; untracked, ignored, nested and changed-tracked leftovers fail.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -51,6 +51,17 @@ test('O-R9-3: on a real git tree, untracked, ignored and nested leftovers fail w
     assert.equal(r.status, 1, `${name}: ${r.stdout}${r.stderr}`); assert.match(r.stderr, /leftover path\(s\) after the suite .*\(FAIL\)/, name); assert.match(r.stderr, want, name);
     assert.doesNotMatch(r.stderr, /node_modules/, name);
   }
+});
+
+test('L-R10-1: run through a symlink (and a relative ../ path) the check still runs main: a leftover fails, a clean tree prints the exact line', () => {
+  const dir = mkdtempSync(join(SCR, 'link-')); const link = join(dir, 'post-suite-clean.mjs'); symlinkSync(TOOL, link);
+  const d = repo('via-link'); writeFileSync(join(d, 'stray.tmp'), '');
+  for (const via of [link, join(dir, '..', 'link-' + dir.split('link-').pop(), 'post-suite-clean.mjs')]) {
+    const r = spawnSync(process.execPath, [via, '--root', d], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 1, `${via}: ${r.stdout}${r.stderr}`); assert.match(r.stderr, /\?\? stray\.tmp/);
+  }
+  const ok = spawnSync(process.execPath, [link, '--root', ROOT], { encoding: 'utf8', timeout: 60000 });
+  assert.match(ok.stdout + ok.stderr, /^post-suite clean: (0 leftover paths \(git status --porcelain --ignored --untracked-files=all; node_modules excepted\)|\d+ leftover path\(s\) after the suite)/m, 'never silent');
 });
 
 test('O-R9-3: not a git tree fails closed', () => {
