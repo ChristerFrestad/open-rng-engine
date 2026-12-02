@@ -37,6 +37,10 @@ const bsSha = createHash('sha256').update(readFileSync(join(ROOT, 'tools/ci/entr
 const backstop = fault === 'h-nomode' ? null : { mode: P.HELPER_PLAN.mode, sample_k: P.HELPER_PLAN.sample_k + (fault === 'h-k' ? 1 : 0), first_walk: P.HELPER_PLAN.first_walk, part_floor: P.HELPER_PLAN.part_floor - (fault === 'h-floor' ? 1 : 0), backstop_sha256: fault === 'h-bs' ? 'b'.repeat(64) : bsSha, grant: fault === 'h-nogrant' ? null : fault === 'h-badgrant' ? `${grant}x` : grant };
 const H = { run_id: runId, stream, rep, j: fault === 'h-j' ? j + 1 : j, calls: fault === 'h-n' ? calls + 1 : calls, src_before: fault === 'src-before' ? 'f'.repeat(64) : src.sha256, loaded, backstop, gate_leak_check: fault !== 'h-leak' };
 if (fault === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); // still running when a sibling voids
+// FLAKE-PAUSE65 (CoS 06:55): 'gate:<path>' stays silent (no H frame) until the test creates <path>, so a test decides
+// when the helper speaks instead of a 3 s real-time sleep racing the parent's ticks; <path>.up says it is running (backstop
+// loaded and proved). Bounded at 120 s (then it speaks).
+if (fault.startsWith('gate:')) { const g = fault.slice(5); const z = new Int32Array(new SharedArrayBuffer(4)); const { existsSync, writeFileSync } = await import('node:fs'); writeFileSync(`${g}.up`, ''); for (let i = 0; i < 12000 && !existsSync(g); i++) Atomics.wait(z, 0, 0, 10); }
 if (fault !== 'no-h') out(F.jsonFrame(F.FRAME.H, H));
 const n = fault === 'short' ? calls - 1 : fault === 'extra' ? calls + 1 : calls;
 const h = createHash('sha256');
