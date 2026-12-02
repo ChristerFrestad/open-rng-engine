@@ -120,6 +120,8 @@ WAVE2-CAL-RUN (serial rows, progress.log of calibration-run-w2): 3.8e-8 small r,
 | shuffle lehmer-52 | 1e7 | 0.39 |
 | **total** | | **about 2.7 core-h** (wall about 25 min at 8 idle workers); a default 10 core-h cap suffices |
 
+Erratum 2026-12-02 (L-R9-2, CONTROL-RESULT-9 7ac58c41; CoS 09:41): the WAVE2-CAL-RUN figures above understated Lehmer about 5x. c is now C_MEASURED in verification/calibration/wave3-calibrate.mjs, measured on the wave-3 code (single thread, nice 19, streams 901..912); dry-run total 4.548 core-h, cap stays 10. The table and the WAVE2-CAL-RUN list in this section are left as written.
+
 ## 5. CPO four-point test (df-design-v2 §6.4)
 This is the AC path with a read secondary citation (LS07, TU-G, NIST), not a variant: the statistic is the overlapping
 serial test the K name promises. Point 3 (power) is §3; point 4 (limitations) is §6. The EBC fallback is not proposed.
