@@ -13,6 +13,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { runSession } from '../verification/harness/a25-8-supervisor.mjs';
 import { launcherShape } from '../tools/ci/a25-2-launcher-shape.mjs';
@@ -44,16 +45,116 @@ export const KEEP_LIST = Object.freeze({
 });
 // the definers (backstop, collector accessor), this file and the wiring-mutant table (M88's planted text) may name them
 const KEEP_DEFINERS = ['tools/ci/entropy-backstop.mjs', 'verification/harness/collector.mjs', 'test/r11-proof-dirs.test.mjs', 'tools/ci/a25-2-wiring-mutants.mjs'];
-const CODE = /\.(mjs|cjs|js|ts|mts|cts)$/;
+const CODE = /\.(mjs|cjs|js|ts|mts|cts|jsx|tsx)$/;
 const NAMES = /\b(keepChildProof|releaseChildProof|proofDirs)\b/;
-function walk(abs) { const out = []; for (const e of readdirSync(abs, { withFileTypes: true })) { if (e.name === 'node_modules' || e.name.startsWith('.')) continue; const p = join(abs, e.name); if (e.isDirectory()) out.push(...walk(p)); else if (CODE.test(e.name)) out.push(p); } return out; }
+// L-R11-2 (CONTROL-RESULT-11 d95da112; CoS 12:37): the scan is the WHOLE repo minus node_modules (and .git): every text
+// file gets the name check, every code file (by extension or a node shebang) is also parsed (typescript 5.9.3, already
+// a dev dependency) and refused on any COMPUTED or ESCAPED access: an escaped identifier, a string (folded across + and
+// templates, escapes decoded) naming keep/releaseChildProof / proofDirs / *ChildProof, and on the backstop marker
+// (globalThis[<symbol>], getMarker()) or its evidence holder (marker.evidence, proofDirs()) a computed member access,
+// Object.* / Reflect.* reflection, for-in, spread or rest/computed destructuring.
+const SKIP_DIRS = new Set(['node_modules', '.git']);
+function walk(abs) {
+  const out = [];
+  let es; try { es = readdirSync(abs, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return out; throw e; }
+  for (const e of es) { if (SKIP_DIRS.has(e.name)) continue; const p = join(abs, e.name); if (e.isDirectory()) out.push(...walk(p)); else if (e.isFile()) out.push(p); }
+  return out;
+}
 const count = (s, t) => s.split(t).length - 1;
+const isCode = (rel, src) => CODE.test(rel) || /^#!.*\bnode\b/.test(src);
+let TS = null; const ts = () => (TS ??= createRequire(import.meta.url)('typescript'));
+function astFindings(ts, rel, src) {
+  const kind = /\.(ts|mts|cts)$/.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, kind);
+  const out = [];
+  const NAME_RE = /keepChildProof|releaseChildProof|proofDirs|ChildProof|keepChild|releaseChild/;
+  const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  // constant folding of strings: literal, no-substitution template, (a) + (b), parenthesised
+  const fold = (n) => {
+    if (!n) return null;
+    if (ts.isStringLiteralLike(n)) return n.text;
+    if (ts.isParenthesizedExpression(n)) return fold(n.expression);
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) { const a = fold(n.left), b = fold(n.right); return a !== null && b !== null ? a + b : null; }
+    if (ts.isTemplateExpression(n)) { let s = n.head.text; for (const sp of n.templateSpans) { const v = fold(sp.expression); if (v === null) return null; s += v + sp.literal.text; } return s; }
+    return null;
+  };
+  // two taint levels: 'M' = the backstop marker (globalThis[<symbol>], getMarker()), 'E' = the evidence holder
+  // (M.evidence, proofDirs()). Only identifiers / functions bound to them carry the level; members and call results don't.
+  const lvl = new Map(); const fnLvl = new Map();
+  const isEvidenceKey = (n) => ts.isPropertyAccessExpression(n) ? n.name.text === 'evidence' : ts.isElementAccessExpression(n) ? fold(n.argumentExpression) === 'evidence' : false;
+  const level = (n) => {
+    if (!n) return null;
+    if (ts.isParenthesizedExpression(n) || ts.isAwaitExpression(n) || ts.isNonNullExpression?.(n) || ts.isAsExpression?.(n) || ts.isSatisfiesExpression?.(n)) return level(n.expression);
+    if (ts.isIdentifier(n)) return lvl.get(n.text) ?? null;
+    if (ts.isElementAccessExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'globalThis') return 'M';
+    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) return isEvidenceKey(n) && level(n.expression) === 'M' ? 'E' : null;
+    if (ts.isCallExpression(n)) {
+      const c = n.expression; const nm = ts.isIdentifier(c) ? c.text : ts.isPropertyAccessExpression(c) ? c.name.text : null;
+      if (nm === 'getMarker') return 'M'; if (nm === 'proofDirs') return 'E';
+      return ts.isIdentifier(c) ? fnLvl.get(c.text) ?? null : null;
+    }
+    if (ts.isBinaryExpression(n) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken].includes(n.operatorToken.kind)) return level(n.right) ?? level(n.left);
+    if (ts.isConditionalExpression(n)) return level(n.whenTrue) ?? level(n.whenFalse);
+    return null;
+  };
+  const fnReturns = (f) => {
+    if (!f.body) return null;
+    if (!ts.isBlock(f.body)) return level(f.body);
+    let hit = null; const v = (n) => { if (hit) return; if (ts.isReturnStatement(n) && level(n.expression)) hit = level(n.expression); else if (!ts.isFunctionLike(n)) ts.forEachChild(n, v); }; ts.forEachChild(f.body, v); return hit;
+  };
+  const isTainted = (n) => level(n) !== null;
+  for (let pass = 0, grew = true; grew && pass < 8; pass++) {
+    grew = false;
+    const set = (m, k, v) => { if (v && m.get(k) !== v) { m.set(k, v); grew = true; } };
+    const v = (n) => {
+      let name = null, init = null;
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) { name = n.name.text; init = n.initializer; }
+      else if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && level(n.initializer) === 'M') {
+        for (const e of n.name.elements) if (ts.isIdentifier(e.name) && (e.propertyName ? e.propertyName.getText(sf) : e.name.text) === 'evidence') set(lvl, e.name.text, 'E');
+      }
+      else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left)) { name = n.left.text; init = n.right; }
+      else if (ts.isFunctionDeclaration(n) && n.name) set(fnLvl, n.name.text, fnReturns(n));
+      if (name && init) {
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) set(fnLvl, name, fnReturns(init));
+        else set(lvl, name, level(init));
+      }
+      ts.forEachChild(n, v);
+    };
+    v(sf);
+  }
+  const REFLECT = new Set(['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors', 'getOwnPropertyDescriptor', 'getOwnPropertySymbols', 'assign', 'ownKeys', 'get', 'has']);
+  const visit = (n) => {
+    if (ts.isIdentifier(n) || ts.isPrivateIdentifier?.(n)) {
+      const raw = n.getText(sf);
+      if (raw.includes('\\')) out.push(`KEEP-LIST: ${rel}:${line(n)} escaped identifier ${raw} (= ${n.text})`);
+    } else if (ts.isStringLiteralLike(n) || ts.isTemplateExpression(n) || (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken)) {
+      const parentFolds = n.parent && (ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.PlusToken && fold(n.parent) !== null || ts.isTemplateSpan(n.parent) || (ts.isParenthesizedExpression(n.parent) && fold(n.parent) !== null));
+      const val = parentFolds ? null : fold(n);
+      if (val !== null && NAME_RE.test(val) && !NAME_RE.test(n.getText(sf).replace(/\s+/g, ''))) out.push(`KEEP-LIST: ${rel}:${line(n)} computed or escaped name ${JSON.stringify(val.match(NAME_RE)[0])} from ${n.getText(sf).slice(0, 60)}`);
+      else if (val !== null && NAME_RE.test(val)) out.push(`KEEP-LIST: ${rel}:${line(n)} string names ${val.match(NAME_RE)[0]}`);
+    }
+    if (ts.isElementAccessExpression(n) && isTainted(n.expression)) {
+      const a = n.argumentExpression; const lit = fold(a);
+      if (lit === null && !ts.isNumericLiteral(a)) out.push(`KEEP-LIST: ${rel}:${line(n)} computed access on the evidence marker ${n.getText(sf).slice(0, 60)}`);
+    }
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && ['Object', 'Reflect'].includes(n.expression.expression.text) && REFLECT.has(n.expression.name.text) && n.arguments.some(isTainted))
+      out.push(`KEEP-LIST: ${rel}:${line(n)} reflection on the evidence marker ${n.getText(sf).slice(0, 60)}`);
+    if (ts.isForInStatement(n) && isTainted(n.expression)) out.push(`KEEP-LIST: ${rel}:${line(n)} for-in over the evidence marker`);
+    if ((ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) && isTainted(n.expression)) out.push(`KEEP-LIST: ${rel}:${line(n)} spread of the evidence marker`);
+    if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && isTainted(n.initializer) && n.name.elements.some((e) => e.dotDotDotToken || (e.propertyName && ts.isComputedPropertyName(e.propertyName))))
+      out.push(`KEEP-LIST: ${rel}:${line(n)} computed/rest destructuring of the evidence marker`);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
 export function keepListErrors(files) {
   const errs = [];
   for (const [rel, src] of files) {
     if (KEEP_DEFINERS.includes(rel)) continue;
     const want = KEEP_LIST[rel];
-    if (!want) { if (NAMES.test(src)) errs.push(`KEEP-LIST: ${rel} names ${src.match(NAMES)[1]} but is not a proof reader`); continue; }
+    if (isCode(rel, src)) errs.push(...astFindings(ts(), rel, src));
+    if (!want) { if (NAMES.test(src)) errs.push(`KEEP-LIST: ${rel} names ${src.match(NAMES)[1]} but is not a proof reader`); else if (/ChildProof/.test(src)) errs.push(`KEEP-LIST: ${rel} names *ChildProof but is not a proof reader`); continue; }
     for (const [t, n] of Object.entries(want)) if (count(src, t) !== n) errs.push(`KEEP-LIST: ${rel} has ${count(src, t)} x ${t}, expected ${n}`);
     // every mention of the names is one of the counted ones (no alias, no extra reference)
     const total = (src.match(new RegExp(NAMES.source, 'g')) ?? []).length;
@@ -63,12 +164,17 @@ export function keepListErrors(files) {
   for (const rel of Object.keys(KEEP_LIST)) if (!files.has(rel)) errs.push(`KEEP-LIST: reader ${rel} missing`);
   return errs;
 }
-const treeFiles = () => new Map(['src', 'verification', 'tools', 'test'].filter((d) => existsSync(join(ROOT, d))).flatMap((d) => walk(join(ROOT, d))).map((f) => [relative(ROOT, f), readFileSync(f, 'utf8')]));
+// text files only (a NUL byte marks a binary file, which cannot hold a call)
+const treeFiles = () => new Map(walk(ROOT).map((f) => [relative(ROOT, f), (() => { try { return readFileSync(f); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } })()])
+  .filter(([, b]) => b !== null && !b.includes(0)).map(([r, b]) => [r, b.toString('utf8')]));
 
 test('R11 keep-list: only stream-launcher, a25-2-launcher-shape and a25-8-supervisor (collector accessor) call keep/release', () => {
   const errs = keepListErrors(treeFiles());
   assert.deepEqual(errs, [], errs.join('\n'));
-  assert.ok(treeFiles().size > 100, 'KEEP-LIST scanned the code files');
+  const t = treeFiles();
+  assert.ok(t.size > 250, `KEEP-LIST scanned the whole repo (${t.size} text files)`);
+  for (const f of ['package.json', 'packages/mapping/src/index.ts', 'README.md', 'src/index.ts']) assert.ok(t.has(f), `whole-repo scan includes ${f}`);
+  assert.ok(![...t.keys()].some((f) => f.split('/').includes('node_modules')), 'node_modules excluded');
 });
 test('R11 keep-list mutants: a keep call, an accessor call or an alias anywhere else turns the check red', () => {
   const base = treeFiles();
@@ -79,6 +185,20 @@ test('R11 keep-list mutants: a keep call, an accessor call or an alias anywhere 
     ['test/r-g64-stream.test.mjs', 'const k = MARKED().keepChildProof; k(c);'],
     ['tools/ci/new-reader.mjs', 'ev.releaseChildProof(c);'],
   ]) assert.match(plant(rel, add).join('\n'), new RegExp(`KEEP-LIST: ${rel.replace(/[.]/g, '\\.')} names`), `${rel} planted`);
+  // L-R11-2: the bypasses CONTROL-RESULT-11 listed (all green at 88a23a6), and their variants, are red now
+  const EV = "const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;";
+  for (const [rel, add, why] of [
+    ['verification/harness/evidence-launcher.mjs', `${EV} ev['keep' + 'ChildProof'](c);`, /evidence-launcher\.mjs names \*ChildProof|string names keepChildProof/],
+    ['verification/harness/evidence-launcher.mjs', `${EV} ev['keepCh' + 'ild' + 'Proof'](c);`, /evidence-launcher\.mjs:\d+ computed or escaped name "keepChildProof"/],
+    ['verification/harness/evidence-launcher.mjs', `${EV} ev.keep\\u0043hildProof(c);`, /evidence-launcher\.mjs:\d+ escaped identifier/],
+    ['verification/harness/evidence-launcher.mjs', `${EV} ev['release\\u0043hildProof'](c);`, /evidence-launcher\.mjs:\d+ computed or escaped name "releaseChildProof"/],
+    ['verification/harness/evidence-launcher.mjs', `${EV} const k = Object.keys(ev).find((n) => n.startsWith('keep')); ev[k](c);`, /evidence-launcher\.mjs:\d+ reflection on the evidence marker Object\.keys\(ev\)/],
+    ['test/r-g64-stream.test.mjs', "const k = ['keep', 'Child', 'Proof'].join(''); MARKED()[k](c);", /r-g64-stream\.test\.mjs:\d+ computed access on the evidence marker MARKED\(\)\[k\]/],
+    ['tools/ci/x-plant.mjs', "import { getMarker } from './entropy-backstop.mjs'; const { evidence: e } = getMarker(); for (const k in e) if (k.length === 14) e[k](c);", /x-plant\.mjs:\d+ for-in over the evidence marker/],
+    ['scripts/x.mjs', 'ev.keepChildProof(c);', /KEEP-LIST: scripts\/x\.mjs names keepChildProof/],
+    ['packages/mapping/src/index.ts', 'export const k = (ev: any, c: unknown) => ev.releaseChildProof(c);', /KEEP-LIST: packages\/mapping\/src\/index\.ts names releaseChildProof/],
+    ['scripts/run.sh', 'node -e "globalThis[Symbol.for(1)].evidence.keepChildProof(0)"', /KEEP-LIST: scripts\/run\.sh names keepChildProof/],
+  ]) assert.match(plant(rel, add).join('\n'), why, `${rel}: ${add}`);
   // a second keep in an allowed reader is red too (exact counts)
   assert.match(plant('verification/harness/stream-launcher.mjs', 'PROOF_DIRS()?.keepChildProof(other);').join('\n'), /stream-launcher\.mjs has 2 x keepChildProof\(/);
   assert.match(plant('verification/harness/a25-8-supervisor.mjs', 'PD?.keep(other);').join('\n'), /a25-8-supervisor\.mjs has 2 x PD\?\.keep\(/);

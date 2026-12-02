@@ -4,7 +4,7 @@
 // HoQ slot (Addendum A). `--dry` is light: it only checks that every edit applies exactly once on this tree.
 // Usage: node tools/ci/a25-2-wiring-mutants.mjs [--dry] [--only M39,M40]
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,8 +85,15 @@ export const MUTANTS = Object.freeze([
   // outside the three readers: the static keep-list must turn red.
   { id: 'M90', what: 'R11 (CoS 11:08): PROOF-VIEWS-EQUAL compares childProof with a snapshot of itself, not the bare read of the real file', file: 'tools/ci/a25-2-launcher-shape.mjs', from: "  const bare = exact(readFileSync(path, 'utf8'), 'proof');", to: '  const bare = JSON.parse(JSON.stringify(pr)); // snapshot', test: [ST, 'N-PV-1: PROOF-VIEWS-EQUAL binds'], killOn: /PV-PATH mismatch refused/ },
   { id: 'M91', what: 'R11 (CoS 11:08): a kept async proof dir is removed at the child exit anyway (keep ignored)', file: BS, from: '          if (!keptProofs.has(child)) removeProofDir(proof);', to: '          removeProofDir(proof);', test: [R11, 'R11 N-PV-1'], killOn: /no valid hook-recorded proof/, modes: { preloaded: /no valid hook-recorded proof/ } },
-  { id: 'M92', what: 'R11 (CoS 11:23): a keep call outside the three proof readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Plant = (ev, c) => ev.keepChildProof(c);\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names keepChildProof/ },
+  { id: 'M92', what: 'R11 (CoS 11:23): a keep call outside the three proof readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Plant = (ev, c) => ev.keepChildProof(c);\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names keepChildProof/, modules: true },
   { id: 'M77', what: 'AI Eng note 1: the lockdown test re-types a stale backstop marker key instead of reading it', file: LDT, from: '  return m[0][1];\n})();', to: "  return 'open-rng-engine/entropy-backstop/v0';\n})();", test: [LDT, 'marker key'], killOn: /MARK-KEY/ },
+  // L-R11-2 (CONTROL-RESULT-11 d95da112; CoS 12:37): one mutant per bypass the control listed (all green at 88a23a6).
+  // modules: the keep-list test parses with typescript, so the copy gets a node_modules symlink (read-only use).
+  { id: 'M93', what: 'L-R11-2: keep call by string concatenation outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Concat = (ev, c) => ev['keepCh' + 'ildProof'](c);\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ computed or escaped name "keepChildProof"/, modules: true },
+  { id: 'M94', what: 'L-R11-2: keep call through a \\u escape in the identifier outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: 'export const r11Esc = (ev, c) => ev.keep\\u0043hildProof(c);\nexport function contentDigest(result) {', test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ escaped identifier keep\\u0043hildProof/, modules: true },
+  { id: 'M95', what: 'L-R11-2: keep call found by an Object.keys lookup on the evidence marker outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Keys = (c) => { const ev = globalThis[Symbol.for(process.env.R11_M)].evidence; const k = Object.keys(ev).find((n) => n.startsWith('keep')); return ev[k](c); };\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ reflection on the evidence marker Object\.keys\(ev\)/, modules: true },
+  { id: 'M96', what: 'L-R11-2: keep call in a file outside src/ verification/ tools/ test/ (scripts/)', test: [R11, 'R11 keep-list: only'], modules: true,
+    plants: { outside: { path: 'scripts/r11-plant.mjs', content: 'export const r11Out = (ev, c) => ev.keepChildProof(c);\n', killOn: /KEEP-LIST: scripts\/r11-plant\.mjs names keepChildProof/ } } },
 ]);
 
 const only = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? new Set(process.argv[i + 1].split(',')) : null; })();
@@ -114,6 +121,7 @@ for (const m of list) {
   try {
     for (const f of files) { mkdirSync(dirname(join(d, f)), { recursive: true }); copyFileSync(join(ROOT, f), join(d, f)); }
     for (const [file, from, to] of editsOf(m)) { const p = join(d, file); writeFileSync(p, readFileSync(p, 'utf8').replace(from, to)); }
+    if (m.modules) symlinkSync(join(ROOT, 'node_modules'), join(d, 'node_modules'));
     const env = { ...process.env }; delete env.NODE_OPTIONS;
     // modes (AI Eng review, M70): a mutant with modes must be killed in EACH named mode, bare and under the backstop
     // preload, each on its own mode-specific assertion; the log names the mode of every kill.
