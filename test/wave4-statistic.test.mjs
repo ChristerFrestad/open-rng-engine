@@ -14,8 +14,9 @@ const doc = readFileSync('verification/df-design-v3-wave4.md', 'utf8');
 const [CO, DU, OV] = S.ENTRIES;
 const P = [1n, 3n, 6n];
 
-test('wave 4: exactly the 3 weightedPick df-null entries not in DF_TABLE; ruled parameters', () => {
-  const ids = list.filter((e) => e.primitive === 'weightedPick' && e.df === null && !Object.hasOwn(DF_TABLE, e.id)).map((e) => e.id).sort();
+test('wave 4: exactly the 3 weightedPick coupon/duplicates/overlaps df-null entries, all in DF_TABLE since round 14 (WAVE4_DF); ruled parameters', () => {
+  const ids = list.filter((e) => e.primitive === 'weightedPick' && e.df === null && ['coupon-collector', 'duplicates', 'overlaps'].includes(e.id.split('/')[1])).map((e) => e.id).sort();
+  for (const id of ids) assert.equal(Object.hasOwn(DF_TABLE, id), true, id);
   assert.deepEqual(S.ENTRIES.map((e) => e.id).sort(), ids);
   assert.deepEqual([DU.u, DU.b, OV.t], [6, 60, 6]);
   assert.deepEqual(S.ENTRIES.map((e) => [e.M, e.M_cal]), [[333333334, 1e7], [2777778, 1e6], [166666667, 1e7]]);

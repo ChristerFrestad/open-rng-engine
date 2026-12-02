@@ -37,8 +37,9 @@ function lump(L, M) { const m = BigInt(M); let n = L.num.length; let t = L.tail;
 const minE = (L, lay, M) => Math.min(...[...L.num.slice(0, lay.n), lay.tail].map((x) => Number((BigInt(M) * x * 10000n) / L.den) / 10000));
 const row = (id) => doc.split('\n').find((l) => l.startsWith(`| ${id} |`)).split('|').slice(1, -1).map((c) => c.trim());
 
-test('wave 4 design: exactly the 3 weightedPick df-null entries not yet in DF_TABLE', () => {
-  const ids = list.filter((e) => e.primitive === 'weightedPick' && e.df === null && !Object.hasOwn(DF_TABLE, e.id)).map((e) => e.id).sort();
+test('wave 4 design: exactly the 3 weightedPick coupon/duplicates/overlaps df-null entries (all in DF_TABLE since round 14)', () => {
+  const ids = list.filter((e) => e.primitive === 'weightedPick' && e.df === null && ['coupon-collector', 'duplicates', 'overlaps'].includes(e.id.split('/')[1])).map((e) => e.id).sort();
+  for (const id of ids) assert.equal(Object.hasOwn(DF_TABLE, id), true, id);
   assert.deepEqual(ids, ['weightedPick/coupon-collector/weights-1-3-6', 'weightedPick/duplicates/weights-1-3-6', 'weightedPick/overlaps/weights-1-3-6']);
   for (const id of ids) assert.ok(doc.includes(id), id);
 });

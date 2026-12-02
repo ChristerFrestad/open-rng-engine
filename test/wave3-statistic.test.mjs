@@ -14,10 +14,10 @@ const designRows = (() => { const L = doc.split('\n'); const at = L.findIndex((l
 const fullId = (x) => (x.startsWith('shuffle/') ? x : `randomInt/${x}`);
 const TWO_POWER = ['randomInt/overlaps/min-0-max-4294967296', 'randomInt/overlaps/min-0-max-281474976710656'];
 
-test('wave 3: the 12 k-tests overlaps entries (weightedPick is wave 4), none in DF_TABLE yet', () => {
+test('wave 3: the 12 k-tests overlaps entries (weightedPick is wave 4), all 12 are in DF_TABLE since round 14 (WAVE3_DF)', () => {
   const ids = list.filter((e) => e.statistic === 'overlaps' && e.primitive !== 'weightedPick').map((e) => e.id).sort();
   assert.deepEqual(S.ENTRIES.map((e) => e.id).sort(), ids);
-  for (const e of S.ENTRIES) assert.equal(Object.hasOwn(DF_TABLE, e.id), false, e.id);
+  for (const e of S.ENTRIES) assert.equal(Object.hasOwn(DF_TABLE, e.id), true, e.id);
   for (const e of S.ENTRIES) if (e.src === 'int') { const k = list.find((x) => x.id === e.id); assert.equal(e.r, Number(k.parameters.r), e.id); }
 });
 test('wave 3 rulings: d = 256, t = 2 on [0,2^32) and [0,2^48); every other row keeps its design (d, t); d need not be prime', () => {
