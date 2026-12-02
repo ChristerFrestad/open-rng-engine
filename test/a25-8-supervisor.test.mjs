@@ -141,6 +141,19 @@ test('SUP93 b: after a fallback re-commit, a later resume (no new corruption) re
   assert.equal(c.out?.status, 'complete', c.stderr + JSON.stringify(c.out));
   assert.equal(snap(await final(r.runDir)), ref.st);
 });
+test('SUP93 d: the only generation corrupt (full replay from 0) with WAL of the next segment journaled completes byte-identical', async () => {
+  const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 16 + 3 } }); // seg 1 batch 2
+  assert.equal(a.signal, 'SIGKILL');
+  assert.deepEqual(readdirSync(join(r.runDir, 'run', 'ckpt')).filter((f) => f.startsWith('S01.p0.')), ['S01.p0.g1.ckpt']);
+  assert.ok(readFileSync(join(r.runDir, 'run', 'wal', 'S01.p0.s1.e1.wal')).length > 0);
+  corruptLatest(r); r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'complete', b.stderr + JSON.stringify(b.out));
+  assert.ok(events(r.runDir).some((o) => o.kind === 'gen-fallback' && o.part === 0 && o.gen === 1));
+  assert.equal(snap(await final(r.runDir)), ref.st);
+});
 test('SUP93 c: the WAL genesis anchor is the first journaled generation at the segment start, in every WAL file', async () => {
   const r = newRun();
   drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 16 + 16 + 3 } });
