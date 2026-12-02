@@ -63,3 +63,10 @@ watches one `<run>/run/EVENTS*`, so `watchdog` above is the T-K trigger (same `d
 - The worker writes `<RUN>/heartbeat.log` (1 s ticks; a `GAP gap_ms=…` line at once when the guest was frozen > 2.5 s, an `ok ticks=… max_gap_ms=…` line every 60 s; rotated to `heartbeat.log.1` past 1 MiB). Read it with `tail -n 20 <RUN>/heartbeat.log`; it is advisory and never read by the run.
 - A supervisor tick gap > 30 s is a `pause` line in the execution's EVENTS (deadline extended, not a finding). A single pause > 3600 s or (once the run's wall time is >= 10 h, E-R18-2) pauses > 50 % of it stop new starts with HOLD-FOR-REVIEW (lift as for any HOLD-FOR-REVIEW, naming the pause seq).
 - Pause summary (E-R18-2 (d)): every `ok` and the `stop` line of `heartbeat.log` ends with `pauses=<n> pause_total_s=<s> pause_frac=<f> pause_longest_s=<s>`; `<RUN>/pause-summary.json` holds the same cumulatively over worker sessions, and `watchdog` prints `pause-summary: ...` (after the `watchdog: why=...` line). The hourly routine reports that line.
+
+## E-R18-3 (CoS 23:15 CET): running-time H, pause exclusion, band, stall, vm-fork
+
+- H (part-hours) excludes every recorded pause interval; a sample overlapping a pause is excluded and a WAL-on/off pair with one is re-run. `launcher.log` gets one `exec idx=… excluded segments=… fsync=… replay=… pauses=… pair_rerun=…` line per execution.
+- A single pause of 600-3600 s is auto-extended (`pause` line with `review_band: true`); only > 3600 s is HOLD-FOR-REVIEW.
+- A tick gap the supervisor's own-thread witness heartbeat did not see is a `stall` line and is not discounted.
+- `sessions.jsonl` records `vm_fork: {count, source}` at each worker session start; the watchdog status prints `vm-fork: count=<n> source=/dev/kmsg (named limit L-R16-1)`. A count that grows during the run means the host forked/snapshotted the VM; report it (off-box anchor: later).

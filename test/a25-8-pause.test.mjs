@@ -29,7 +29,7 @@ const PLAN = { M: 3000, N: 2, S: 2, B: 32, workers: 1 };
 // ticks: a queue of [dMonoNs, dWallMs] or 'release', one entry per tick boundary once the helper is up (test-harness per-tick
 // hook, CoS 07:43): the supervisor reads ctx.tickMs right after a tick and before arming the next, so a getter on it runs
 // between ticks; each tick therefore observes at most one step, whatever the event-loop timing.
-async function session({ d, steps = [], slow = true, boot = 'boot-1', onCtx, runSession = RUN, atUp, onReview, gate = false, ticks } = {}) {
+async function session({ d, steps = [], slow = true, boot = 'boot-1', onCtx, runSession = RUN, atUp, onReview, gate = false, ticks, witness } = {}) {
   const plan = E.a8Plan(PLAN);
   let mOff = 0n, wOff = 0;
   const gp = join(d, 'gate'); const release = () => { try { writeFileSync(gp, ''); } catch { /* scratch already removed */ } };
@@ -59,7 +59,7 @@ async function session({ d, steps = [], slow = true, boot = 'boot-1', onCtx, run
   }
   try {
   const r = await runSession({ plan, runDir: join(d, 'run'), mirrorDir: join(d, 'run', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding, tickMs: 20, onCtx,
-    seams: E.seams({ boot: () => boot, spawnPart, mono: () => process.hrtime.bigint() + mOff, wall: () => Date.now() + wOff }) });
+    seams: E.seams({ boot: () => boot, spawnPart, mono: () => process.hrtime.bigint() + mOff, wall: () => Date.now() + wOff, ...(witness !== undefined ? { pauseWitness: witness } : {}) }) });
   return r;
   } finally { if (gate) release(); }
 }
@@ -107,7 +107,7 @@ reg('T-PAUSE (d)/(e) review then the helper stays silent past W after the re-arm
   const d = fresh();
   // R18 F2: after the 11 min review gap the helper stays silent for 11 x 29 s = 319 s of running time (> W); a single
   // +301 s jump would now be a pause (deadline extended). 'release' only matters if the product never escalates (M-A8-175p).
-  const r = await session({ d, gate: true, ticks: [[11n * MIN, 660000], ...silent(11), 'release'] });
+  const r = await session({ d, gate: true, ticks: [[61n * MIN, 3660000], ...silent(11), 'release'] }); // E-R18-3 (3): a review gap is now > 3600 s
   assert.equal(r.status, 'hold', JSON.stringify(r));
   const e = ev(d);
   const g = e.filter((o) => o.kind === 'clock-gap'); assert.equal(g.length, 1); assert.equal(g[0].class, 'review');
@@ -117,9 +117,9 @@ reg('T-PAUSE (d)/(e) review then the helper stays silent past W after the re-arm
 
 reg("T-PAUSE (d') both jumps seen by ONE tick (the r9-npmtest-2 interleaving): one 961 s review gap, re-arm, the helper speaks within W, hold-for-review", async () => {
   const d = fresh();
-  const r = await session({ d, gate: true, atUp: [11n * MIN + 301n * S, 961000], onReview: (_s, release) => release() });
+  const r = await session({ d, gate: true, atUp: [61n * MIN + 301n * S, 3961000], onReview: (_s, release) => release() });
   assert.equal(r.status, 'hold-for-review', JSON.stringify(r));
-  const g = kinds(d, 'clock-gap'); assert.equal(g.length, 1); assert.equal(g[0].class, 'review'); assert.ok(Number(g[0].mono_delta_ms) >= 961000);
+  const g = kinds(d, 'clock-gap'); assert.equal(g.length, 1); assert.equal(g[0].class, 'review'); assert.ok(Number(g[0].mono_delta_ms) >= 3961000);
   assert.equal(kinds(d, 'finding').length, 0, 'one gap = one suspend: the re-arm is the liveness origin and the helper spoke after it');
 });
 
@@ -189,6 +189,47 @@ reg('T-PAUSE (k) R18 F2: an injected 61 s tick gap within the caps extends the d
   const r2 = await session({ d, slow: false }); assert.deepEqual([r2.status, r2.why], ['refused', 'complete'], JSON.stringify(r2)); // read + verified, then 'already complete'
 });
 
+// ---------------- E-R18-3 (CoS 23:15 CET; CONTROL-RESULT-16) ----------------
+// (o): a single 700 s VM pause (in G..3600 s) after 261 s of silence: auto-extended, PAUSE review_band, no review, completes.
+reg('T-PAUSE (o) E-R18-3 (3): a single 700 s pause (600-3600 s) is auto-extended and logged review_band, no HFR, completes', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 7200000], ...silent(9), [700n * S, 700000], T29, 'release'] });
+  assert.equal(r.status, 'complete', JSON.stringify(r));
+  const pz = kinds(d, 'pause'); assert.equal(pz.length, 1); assert.equal(pz[0].review_band, true); assert.equal(pz[0].cap, null); assert.deepEqual(pz[0].extended, pz[0].parts);
+  assert.equal(kinds(d, 'clock-gap').filter((g) => g.class === 'review').length, 0); assert.equal(kinds(d, 'hold-for-review').length, 0); assert.equal(kinds(d, 'finding').length, 0);
+});
+// (o2): just under the edge (3599 s + the real tick interval; an injected 3600 s step plus the real ~20 ms tick is > 3600 s,
+// i.e. the (p) side): still auto-extended.
+reg('T-PAUSE (o2) E-R18-3 (3): a single 3599 s pause (just under the > 3600 s cap) is still auto-extended', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 7200000], [3599n * S, 3599000], T29, 'release'] });
+  assert.equal(r.status, 'complete', JSON.stringify(r));
+  const pz = kinds(d, 'pause'); assert.equal(pz.length, 1); assert.equal(pz[0].review_band, true); assert.equal(pz[0].cap, null);
+});
+// (p): 3601 s: case 2 review + HOLD-FOR-REVIEW (single cap), not extended.
+reg('T-PAUSE (p) E-R18-3 (3): a single pause > 3600 s (3601 s) goes to review: review clock-gap + HOLD-FOR-REVIEW', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 7200000], [3601n * S, 3601000], 'release'] });
+  assert.equal(r.status, 'hold-for-review', JSON.stringify(r));
+  const pz = kinds(d, 'pause'); assert.equal(pz.length, 1); assert.equal(pz[0].cap, 'single'); assert.equal(pz[0].review_band, false); assert.deepEqual(pz[0].extended, []);
+  assert.equal(kinds(d, 'clock-gap').filter((g) => g.class === 'review').length, 1);
+});
+// (q): the (k) timeline, but the witness heartbeat saw no gap: a supervisor stall, NOT discounted -> 261 + 61 s > W -> FINDING.
+reg('T-PAUSE (q) E-R18-3 (4): a 61 s tick gap with no witness heartbeat gap is a STALL, not discounted: FINDING + HOLD', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, witness: () => 0, ticks: [[0n, 7200000], ...silent(9), [61n * S, 61000], T29, 'release'] });
+  assert.equal(r.status, 'hold', JSON.stringify(r));
+  assert.equal(kinds(d, 'pause').length, 0); const st = kinds(d, 'stall'); assert.equal(st.length, 1); assert.equal(st[0].witness, 'no-matching-gap'); assert.ok(st[0].gap_ms >= 61000);
+  assert.ok(kinds(d, 'finding').some((o) => o.cause === 'watchdog-timeout'));
+});
+// (q2): no witness seam at all: fail-closed, the same stall.
+reg('T-PAUSE (q2) E-R18-3 (4): no witness seam = every tick gap is a STALL (fail-closed)', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, witness: null, ticks: [[0n, 7200000], ...silent(9), [61n * S, 61000], T29, 'release'] });
+  assert.equal(r.status, 'hold', JSON.stringify(r)); assert.equal(kinds(d, 'stall')[0].witness, 'no-witness'); assert.equal(kinds(d, 'pause').length, 0);
+});
+// (r): a 700 s stall (no witness gap) counts as silence as before: e5.4 case 2 review + HOLD-FOR-REVIEW.
+reg('T-PAUSE (r) E-R18-3 (4): a 700 s tick gap with no witness gap is a STALL and reviews as before (case 2)', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, witness: () => 0, ticks: [[0n, 7200000], [700n * S, 700000], 'release'] });
+  assert.equal(r.status, 'hold-for-review', JSON.stringify(r)); assert.equal(kinds(d, 'stall').length, 1); assert.equal(kinds(d, 'pause').length, 0);
+  assert.equal(kinds(d, 'clock-gap').filter((g) => g.class === 'review').length, 1);
+});
+
 // (m): a real hang with NO supervisor tick gap (every tick <= 29 s) still times out at W of running time.
 reg('T-PAUSE (m) R18 F2: a real helper hang with no tick gap (11 x 29 s) is still the watchdog FINDING + HOLD', async () => {
   const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 7200000], ...silent(11), 'release'] });
@@ -220,7 +261,7 @@ reg('T-PAUSE (n2) E-R18-2: run wall >= 10 h, cumulative pauses at 49.97 % (60 x 
 });
 
 test('R18 F2 pauseTick unit: extension by the gap (never past now), single cap, cumulative cap, cap deferred to case 2', () => {
-  const mk = (live, cum = 0, start = 0) => { const out = []; const ctx = { session: 1, live, pause: { cum_ms: cum, run_start_wall_ms: start }, hfr: null, emit: (o) => { out.push(o); return { ...o, seq: out.length }; } }; return { ctx, out }; };
+  const mk = (live, cum = 0, start = 0) => { const out = []; const ctx = { session: 1, seams: { pauseWitness: (a, b) => Number((b - a) / 1000000n) }, live, pause: { cum_ms: cum, run_start_wall_ms: start }, hfr: null, emit: (o) => { out.push(o); return { ...o, seq: out.length }; } }; return { ctx, out }; };
   const l1 = { lastMono: 100n * S }, l2 = { lastMono: 10n * S };
   { const { ctx, out } = mk(new Map([['a', l1], ['b', l2]]), 0, 0);
     const m = 200n * S; const o = pauseTick(ctx, 60n * S, 60000, m, 10_000_000, true);
@@ -237,7 +278,16 @@ test('R18 F2 pauseTick unit: extension by the gap (never past now), single cap, 
   { const { ctx } = mk(new Map(), 17_949_001, 0); assert.equal(pauseTick(ctx, 51n * S, 51000, 99000n * S, 36_000_000, true).cap, 'cumulative'); }
   { const { ctx } = mk(new Map(), 0, 0); assert.equal(pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 3_601_000, true).cap, 'single', 'the single cap applies before 10 h'); }
   assert.deepEqual(TIMING, { tick_s: 5, watch_w_s: 300, gap_g_s: 600, slack_s: 30, back_s: 1, hb_interval_s: 60 }, 'TIMING (plan-pinned) unchanged');
-  assert.deepEqual({ ...PAUSE_RULE }, { tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.5, cum_min_run_wall_s: 36000 });
+  assert.deepEqual({ ...PAUSE_RULE }, { tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.5, cum_min_run_wall_s: 36000, witness_frac: 0.5 });
+  // E-R18-3 (3)/(4) unit: review_band on G..3600 s when extended; a gap the witness did not see (or no witness) is a stall
+  { const { ctx } = mk(new Map(), 0, 0); const o = pauseTick(ctx, 700n * S, 700000, 9000n * S, 1e9, true); assert.equal(o.kind, 'pause'); assert.equal(o.review_band, true); assert.equal(o.cap, null); }
+  { const { ctx } = mk(new Map(), 0, 0); assert.equal(pauseTick(ctx, 599n * S, 599000, 9000n * S, 1e9, true).review_band, false); }
+  { const l = { lastMono: 100n * S }; const { ctx, out } = mk(new Map([['a', l]]), 0, 0); ctx.seams.pauseWitness = () => 30499;
+    const o = pauseTick(ctx, 61n * S, 61000, 200n * S, 1e9, true); assert.equal(o.kind, 'stall'); assert.equal(l.lastMono, 100n * S, 'a stall is not discounted');
+    assert.equal(ctx.pause.cum_ms, 0); assert.equal(out.at(-1).witness, 'no-matching-gap'); assert.equal(out.at(-1).witness_gap_ms, 30499); }
+  { const l = { lastMono: 100n * S }; const { ctx } = mk(new Map([['a', l]]), 0, 0); ctx.seams.pauseWitness = () => 30500; assert.equal(pauseTick(ctx, 61n * S, 61000, 200n * S, 1e9, true).kind, 'pause', 'witness >= 50 % of the gap'); assert.equal(l.lastMono, 161n * S); }
+  { const l = { lastMono: 100n * S }; const { ctx, out } = mk(new Map([['a', l]]), 0, 0); delete ctx.seams.pauseWitness; assert.equal(pauseTick(ctx, 61n * S, 61000, 200n * S, 1e9, true).kind, 'stall'); assert.equal(out.at(-1).witness, 'no-witness'); assert.equal(l.lastMono, 100n * S); }
+  assert.ok(KINDS.includes('stall'));
   assert.ok(KINDS.includes('pause'));
 });
 
@@ -304,8 +354,12 @@ const MUT = [
   { id: 'M-A8-R18f', kills: ['n2'], edits: [["cum_frac: 0.50, cum_min", "cum_frac: 0.10, cum_min"]] }, // E-R18-2: the old 10 % cap
   { id: 'M-A8-R18g', kills: ['n'], edits: [["cum_frac: 0.50, cum_min", "cum_frac: 0.90, cum_min"]] }, // E-R18-2: a cap that never trips in the test
   { id: 'M-A8-R18b', kills: ['n'], edits: [["if (cap && extend) setHfr(ctx, [o.seq]);", ""]] }, // R18 F2: caps silently extend
-  { id: 'M-A8-R18c', kills: ['m'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) pauseTick(", "if (dm > 0n) pauseTick("]] }, // R18 F2: a pause read from ordinary ticks (a hang extended away)
-  { id: 'M-A8-R18d', kills: ['k'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) pauseTick(", "if (false) pauseTick("]] }, // R18 F2: no pause detection
+  { id: 'M-A8-R18c', kills: ['m'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2", "if (dm > 0n) { // R18 F2"]] }, // R18 F2: a pause read from ordinary ticks (a hang extended away)
+  { id: 'M-A8-R18d', kills: ['k'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2", "if (false) { // R18 F2"]] }, // R18 F2: no pause detection
+  { id: 'M-A8-R20a', kills: ['o'], edits: [["if (pz.kind === 'pause' && dm >= G", "if (false && dm >= G"]] }, // E-R18-3 (3): 600-3600 s back to review
+  { id: 'M-A8-R20b', kills: ['q'], edits: [["const vm = typeof wit === 'number' && wit >=", "const vm = true || typeof wit === 'number' && wit >="]] }, // E-R18-3 (4): a stall discounted as a pause
+  { id: 'M-A8-R20c', kills: ['p'], edits: [["&& dm >= G && dm <= SINGLE)", "&& dm >= G)"]] }, // E-R18-3 (3): > 3600 s auto-extended too
+  { id: 'M-A8-R20d', kills: ['o'], edits: [["const pz = pauseTick(ctx, dm, dw, m, w, dm <= SINGLE);", "const pz = pauseTick(ctx, dm, dw, m, w, dm < G);"]] }, // E-R18-3 (3): band logged but the deadline not extended
   { id: 'M-A8-174b', kills: ['j'], edits: [["ctx.emit({ kind: 'hold-for-review-lift',", "ctx.c3.clear(); ctx.emit({ kind: 'hold-for-review-lift',"]] },
 ];
 for (const m of MUT) {

@@ -16,6 +16,9 @@ import { eventsView } from './a25-8-resume-watchdog.mjs';
 import { closeOutState, keyFileState, tmpName, cleanStaleTmp, recordKeylessHold } from './a25-8-closeout.mjs';
 import { EventsError } from '../harness/a25-8-events.mjs';
 import { acquireRunLock, layout } from '../harness/a25-8-supervisor.mjs';
+import { startWitness } from './a25-8-witness.mjs';
+// E-R18-3 (4): one VM-pause witness thread per process (unref'd), started before the first session so it sees its pauses.
+let WIT_ = null; const WIT = () => (WIT_ ??= startWitness());
 // The K-b key path (same as a25-8-key.mjs keyPath; that module is loaded lazily with the grant).
 export const keyPathOf = (runDir, run_id) => join(runDir, 'keys', `${run_id}.key`);
 
@@ -84,7 +87,7 @@ export async function prodDeps() {
       const bsha = b.files['tools/ci/entropy-backstop.mjs'];
       return { binding: { head: clone.head, tree: clone.tree, node_version: b.node_version, node_binary_sha256: b.node_binary_sha256, src_digest: b.src_digest, preload_sha256: bsha, manifest_sha256: manifest.sha256 },
         expect: { src: RP.srcManifest(RP.ROOT) }, helperExpect: { ...RP.HELPER_PLAN, backstop_sha256: bsha, manifest_sha256: manifest.sha256 },
-        kTests: RP.loadKTests(RP.ROOT), consumersFor: (st) => SL.streamConsumers(st), seams: SP.prodSeams({ spawnPart: SL.realSpawnPart(plan, manifest), oomKillDelta: SP.oomKillCounter() }) };
+        kTests: RP.loadKTests(RP.ROOT), consumersFor: (st) => SL.streamConsumers(st), seams: SP.prodSeams({ spawnPart: SL.realSpawnPart(plan, manifest), oomKillDelta: SP.oomKillCounter(), pauseWitness: WIT().witness }) };
     },
   };
 }

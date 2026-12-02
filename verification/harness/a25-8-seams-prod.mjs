@@ -1,6 +1,7 @@
 // A25-8 I3 production seams (A25-8-TK-SPLIT-INTERFACES-draft 1db8038e). The ONLY module that reads boot_id, btime,
 // the clocks, RSS and heap. The supervisor receives these as a parameter; tests pass their own object (T-PM: this
 // module reads only /proc/sys/kernel/random/boot_id, /proc/stat, /proc/self/status, /proc/self/cgroup and the run's cgroup memory.events; no env, argv or global).
+// E-R18-3 (4): pauseWitness is passed in by the caller (verification/ops/a25-8-witness.mjs).
 // spawnPart and oomKillDelta are bound by the supervisor's caller (launcher realSpawnPart; cgroup memory.events).
 import { readFileSync, fsyncSync, fdatasyncSync } from 'node:fs';
 import { getHeapStatistics } from 'node:v8';
@@ -48,6 +49,8 @@ export function oomKillCount(path = ownMemoryEventsPath()) {
   if (path === null) return null;
   try { const m = /^oom_kill (\d+)$/m.exec(readFileSync(path, 'utf8')); return m ? Number(m[1]) : null; } catch { return null; }
 }
-export function prodSeams({ spawnPart, oomKillDelta, oomKillCount: count = () => oomKillCount() }) {
-  return Object.freeze({ readBootId, readBtime, monoNs, wallMs, fsync, spawnPart, oomKillDelta, oomKillCount: count, rss, heap });
+// E-R18-3 (4): pauseWitness (start_ns, end_ns) -> witnessed ms, bound by the caller (ops/a25-8-witness.mjs, an own-thread
+// 1 s heartbeat started by the run CLI). Omitted = the supervisor treats every tick gap as a stall (fail-closed).
+export function prodSeams({ spawnPart, oomKillDelta, oomKillCount: count = () => oomKillCount(), pauseWitness }) {
+  return Object.freeze({ readBootId, readBtime, monoNs, wallMs, fsync, spawnPart, oomKillDelta, oomKillCount: count, rss, heap, ...(pauseWitness ? { pauseWitness } : {}) });
 }

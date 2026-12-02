@@ -110,25 +110,33 @@ export function hbRecords(events) {
   for (const o of events) if (o.kind === 'hb') for (const p of o.parts) out.push({ part: p.part, t_mono_ns: BigInt(o.t_mono_ns), boot_id: o.boot_id, helper_live: p.helper_live === true });
   return out;
 }
-export function partHours(events) { return exposureFromHb(hbRecords(events)); }
+// E-R18-3 (1)/(2): the recorded VM pause intervals of one execution (supervisor 'pause' lines; a 'stall' is not a pause).
+// Pause lines are within one session, so one boot's monotonic clock, like the hb lines they are subtracted from.
+export const pauseIntervals = (events) => events.filter((o) => o.kind === 'pause').map((o) => [BigInt(o.start_mono_ns), BigInt(o.end_mono_ns), o.seq]);
+// F-R16-1: H is running time: every pause interval's overlap is subtracted from each part's exposure.
+export function partHours(events) { return exposureFromHb(hbRecords(events), pauseIntervals(events)); }
 // Review ticks (e5.4 P5): [t - dm, t] of every clock-gap line of class review. A pure tick excludes nothing (M-A8-173).
 export const reviewIntervals = (events) => events.filter((o) => o.kind === 'clock-gap' && o.class === 'review').map((o) => [BigInt(o.t_mono_ns) - BigInt(o.mono_delta_ms) * 1000000n, BigInt(o.t_mono_ns), o.seq]);
 const overlaps = (iv, t0, t1) => iv.some(([a, b]) => BigInt(t0) <= b && BigInt(t1) >= a);
 // One execution's samples from its EVENTS (tk-sample lines). Exclusion is per segment (B-8): every fdatasync sample of
 // a segment whose [t0, t1] overlaps a review interval is excluded, with the clock-gap seqs listed.
+// E-R18-3 (2) (F-R16-2): a pause interval excludes exactly like a review interval (the sample is flagged review = excluded,
+// a grid pair with one is re-run); excluded = the per-execution count of excluded samples, logged by runTk.
 export function samplesFromEvents(events) {
-  const iv = reviewIntervals(events);
+  const pv = pauseIntervals(events);
+  const iv = [...reviewIntervals(events), ...pv];
   const segs = events.filter((o) => o.kind === 'tk-sample' && o.sample === 'segment');
-  const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, excluded_by: iv.map((x) => x[2]) };
+  const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, excluded_by: iv.map((x) => x[2]), excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length } };
   const bySeg = new Map();
   for (const g of segs) {
     const review = overlaps(iv, g.t0_mono_ns, g.t1_mono_ns);
     out.review = out.review || review;
+    if (review) { out.excluded.segments += 1; out.excluded.fsync += g.fsync_ns.length; }
     for (const ns of g.fsync_ns) out.fsync.push({ ns, review });
     out.rss.push({ vmhwm_kb: g.vmhwm_kb, ckpt_write: g.ckpt_write === true, review });
     if (g.wal) { const prev = bySeg.get(g.part) ?? 0; bySeg.set(g.part, prev + 1); out.walSegs.push({ part: g.part, seg: g.seg, bytes: g.wal_bytes, mirror_bytes: g.mirror_wal_bytes, run_len: prev + 1, consecutive: prev + 1 >= 3, review }); }
   }
-  for (const r of events.filter((o) => o.kind === 'tk-sample' && o.sample === 'replay')) out.replay.push({ ns: r.ns, review: overlaps(iv, r.t0_mono_ns, r.t1_mono_ns) });
+  for (const r of events.filter((o) => o.kind === 'tk-sample' && o.sample === 'replay')) { const rv = overlaps(iv, r.t0_mono_ns, r.t1_mono_ns); if (rv) out.excluded.replay += 1; out.replay.push({ ns: r.ns, review: rv }); }
   const ss = events.filter((o) => o.kind === 'session' || o.kind === 'resume'), se = events.filter((o) => o.kind === 'session-end');
   if (segs.length) out.wall_ns = Number(BigInt(segs.at(-1).t1_mono_ns) - BigInt(segs.reduce((a, g) => (BigInt(g.t0_mono_ns) < a ? BigInt(g.t0_mono_ns) : a), BigInt(segs[0].t0_mono_ns))));
   void ss; void se;
@@ -250,16 +258,17 @@ export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExt
       const x = queue.shift();
       const r = await runExecution(x.plan, {});
       const smp = samplesFromEvents(r.events);
-      count.push({ ...r, kind: x.kind, entry: x.entry }); H += partHours(r.events);
+      const ex = { ...smp.excluded, pair_rerun: false };
+      count.push({ ...r, kind: x.kind, entry: x.entry, excluded: ex }); H += partHours(r.events);
       for (const k of Object.keys(samples)) if (k !== 'pairs') samples[k].push(...(smp[k] ?? []).map((v) => ({ ...v, entry: x.entry })));
       if (x.kind === 'grid') { // pair the WAL-on and WAL-off walls
         const key = `${x.entry}#${x.pair}`; const w = smp.wall_ns; const rv = smp.review === true;
         if (!pending.has(key)) pending.set(key, { [x.wal ? 'on' : 'off']: w, review: rv });
         else { const p = pending.get(key); p[x.wal ? 'on' : 'off'] = w; p.review = p.review || rv; pending.delete(key);
-          if (p.review) { queue.unshift({ ...x, wal: true, idx: idx++ }, { ...x, wal: false, idx: idx++ }); } // a pair spanning a review tick is re-run
+          if (p.review) { ex.pair_rerun = true; queue.unshift({ ...x, wal: true, idx: idx++ }, { ...x, wal: false, idx: idx++ }); } // a pair spanning a review tick is re-run
           else samples.pairs.push({ entry: x.entry, on_ns: p.on, off_ns: p.off, review: false }); }
       }
-      onProgress({ idx: x.idx, kind: x.kind, entry: x.entry, H });
+      onProgress({ idx: x.idx, kind: x.kind, entry: x.entry, H, excluded: ex }); // E-R18-3 (2): per-execution exclusion count
     }
     report = tkReport(samples, entries);
     const sr = stopRule({ H_measured: H, report });

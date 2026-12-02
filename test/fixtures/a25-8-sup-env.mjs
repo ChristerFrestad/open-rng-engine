@@ -39,9 +39,12 @@ export function a8Plan({ run_id = 'a8t', rep = 'randomInt/chi2/min-0-max-2', M =
     heap_gate_frac: 0.9, rss_bound_bytes: 2 ** 40, operator_stop_window_s: 300, wal_batch_outcomes: { [s.id]: B }, ...TIMING, helper: P.HELPER_PLAN, streams: [stream], ...extra };
   return { ...p, plan_digest: a8PlanDigest(p) };
 }
-export function seams({ boot = () => 'boot-1', fsync = (fd) => fdatasyncSync(fd), spawnPart, oom = () => 0, oomCount = () => 0, mono = () => process.hrtime.bigint(), wall = () => Date.now(), hook, btime = 1700000000 } = {}) {
+export function seams({ boot = () => 'boot-1', fsync = (fd) => fdatasyncSync(fd), spawnPart, oom = () => 0, oomCount = () => 0, mono = () => process.hrtime.bigint(), wall = () => Date.now(), hook, btime = 1700000000, pauseWitness = (a, b) => Number((BigInt(b) - BigInt(a)) / 1000000n) } = {}) {
   const o = { readBootId: boot, readBtime: () => btime, monoNs: mono, wallMs: wall, fsync, spawnPart, oomKillDelta: oom, oomKillCount: oomCount, rss: () => ({ vmrss_kb: 1000, vmhwm_kb: 1000 }), heap: () => ({ used_heap_size: 1, heap_size_limit: 100 }) };
   if (hook) o.hook = hook;
+  // E-R18-3 (4): the fake clock jumps are VM pauses by construction, so the default witness confirms the whole gap; a test
+  // passes pauseWitness: () => 0 (a stall) or null (no witness seam: fail-closed, every gap a stall).
+  if (pauseWitness) o.pauseWitness = pauseWitness;
   return o;
 }
 export const helperExpect = () => ({ ...P.HELPER_PLAN, backstop_sha256: BS_SHA, manifest_sha256: null });

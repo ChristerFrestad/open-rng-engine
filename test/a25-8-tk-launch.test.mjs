@@ -389,4 +389,32 @@ test('E-R18-2: ok/stop lines carry the pause summary; pause-summary.json is cumu
   writeFileSync(join(rd, 'pause-summary.json'), readFileSync(join(d, 'pause-summary.json')));
   const r = spawnSync(process.execPath, [join(process.cwd(), 'verification/ops/a25-8-tk-launch.mjs'), 'watchdog', '--run-dir', rd, '--cpus', '2-7'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`); assert.match(r.stdout, /^watchdog: why=tk-done act=false/m); assert.match(r.stdout, /^pause-summary: pauses=4 total_s=248 fraction=0\.\d+ longest_s=100 /m);
+  assert.match(r.stdout, /^vm-fork: count=(\d+|null)( error=\S+)? source=\/dev\/kmsg \(named limit L-R16-1\)$/m, 'E-R18-3 (5): the status output carries the vm-fork count');
+});
+
+// E-R18-3 (5) (CoS 23:15 CET; L-R16-1 named limit): 'virtual machine fork' kernel lines counted read-only at each worker
+// session start (sessions.jsonl vm_fork) and in the watchdog status; (2): the per-execution exclusion line in launcher.log.
+test('E-R18-3 (5): the vm-fork count is read-only (O_RDONLY|O_NONBLOCK, no write), counted per line, recorded per session', async () => {
+  const calls = []; const chunks = ['6,1,2,-;random: crng reseeded due to virtual machine fork', '6,2,3,-;eth0: up', '6,3,4,-;random: crng reseeded due to virtual machine fork'];
+  const io = { openSync: (path, flags) => { calls.push(['open', path, flags]); return 42; },
+    readSync: (fd, b) => { calls.push(['read', fd]); if (!chunks.length) { const e = new Error('again'); e.code = 'EAGAIN'; throw e; } const n = b.write(chunks.shift()); return n; },
+    closeSync: (fd) => calls.push(['close', fd]), writeSync: () => { throw new Error('must not write'); } };
+  const txt = L.readKmsg({ path: '/dev/kmsg', io });
+  const { constants: C } = await import('node:fs');
+  assert.equal(calls[0][2], C.O_RDONLY | C.O_NONBLOCK, 'opened read-only, non-blocking'); assert.equal(calls[0][2] & (C.O_WRONLY | C.O_RDWR | C.O_CREAT | C.O_TRUNC | C.O_APPEND), 0);
+  assert.deepEqual(calls.at(-1), ['close', 42]); assert.ok(calls.every((c) => ['open', 'read', 'close'].includes(c[0])));
+  assert.deepEqual(L.vmForkCount({ read: () => txt }), { count: 2, source: '/dev/kmsg' });
+  assert.deepEqual(L.vmForkCount({ read: () => { const e = new Error('x'); e.code = 'EACCES'; throw e; } }), { count: null, source: '/dev/kmsg', error: 'EACCES' });
+  assert.equal(L.vmForkLine({ count: 2, source: '/dev/kmsg' }), 'vm-fork: count=2 source=/dev/kmsg (named limit L-R16-1)');
+  // the real kernel log: reading it twice changes nothing it can see (a count, never a write), and the count never goes down
+  const a = L.vmForkCount(), b = L.vmForkCount(); if (a.count !== null) assert.ok(b.count >= a.count);
+  // per session: the worker records vm_fork in sessions.jsonl; the exclusion count goes to launcher.log per execution
+  const x = await launched('vmfork'); const cli = fakeCli({});
+  const ex = { segments: 1, fsync: 3, replay: 0, pauses: 1, pair_rerun: true };
+  const tk = async ({ runExecution, onProgress }) => { const r0 = await runExecution({ run_id: 'r0', plan_digest: 'd0' }); onProgress({ idx: 0, kind: 'grid', entry: 'e', H: 1, excluded: ex }); return { status: 'COUNT-DONE', H: 1, report: { pass: true }, count: [{ ...r0, kind: 'grid', entry: 'e', excluded: ex }], extra_rounds: 0 }; };
+  const r = await W(x, { startOrResume: cli.fn, runTk: tk, vmForkCount: () => ({ count: 7, source: 'fake' }) });
+  assert.equal(r.status, 'COUNT-DONE'); assert.deepEqual(r.count[0].excluded, ex);
+  const sess = readFileSync(join(x.runDir, 'sessions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(sess.at(-1).vm_fork, { count: 7, source: 'fake' });
+  assert.match(readFileSync(join(x.runDir, 'launcher.log'), 'utf8'), /exec idx=0 kind=grid entry=e excluded segments=1 fsync=3 replay=0 pauses=1 pair_rerun=true/);
 });

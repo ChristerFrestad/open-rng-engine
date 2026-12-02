@@ -17,7 +17,7 @@
 //            node_modules into it as a REAL directory. start and run/resume refuse outside such a clone, before any key draw.
 //   watchdog the keyless boot trigger for T-K (decide() of a25-8-resume-watchdog.mjs, on the active execution + root lock);
 //            needs NO preload: it only decides and spawns the worker, whose command line carries the preload.
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync, statSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync, statSync, appendFileSync, readSync, constants as fsConstants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -282,14 +282,14 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {} }
   const hb = (deps.startHeartbeat ?? startHeartbeat)(p.heartbeat); // R18 F3: worker-owned, in the run-dir
   const setState = (o) => writeAtomic(p.state, JSON.stringify({ ...o, boot_id: boot, pid: process.pid, updated_ms: Date.now() }));
   try {
-    const sess = JSON.stringify({ pid: process.pid, boot_id: boot, start_iso: new Date().toISOString(), start_cet: cet(), head: git.head, force_not_ready_env: 'unset', cpus_allowed: /Cpus_allowed_list:\s*(\S+)/.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? null });
+    const sess = JSON.stringify({ vm_fork: (deps.vmForkCount ?? vmForkCount)(), pid: process.pid, boot_id: boot, start_iso: new Date().toISOString(), start_cet: cet(), head: git.head, force_not_ready_env: 'unset', cpus_allowed: /Cpus_allowed_list:\s*(\S+)/.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? null });
     writeFileSync(p.sessions, `${sess}\n`, { flag: 'a', mode: 0o600 });
     const startOrResume = deps.startOrResume ?? (await import('./a25-8-run.mjs')).startOrResume;
     const runExecution = makeRunExecution({ runDir, mirrorDir: rec.mirror_dir, startOrResume, onState: setState, log: (s) => writeFileSync(p.log, `${new Date().toISOString()} ${s}\n`, { flag: 'a' }) });
     let r;
-    try { r = await (deps.runTk ?? runTk)({ kTests: loadKTests(root), runExecution, onProgress: (x) => setState({ status: 'running', progress: x }) }); }
+    try { r = await (deps.runTk ?? runTk)({ kTests: loadKTests(root), runExecution, onProgress: (x) => { setState({ status: 'running', progress: x }); if (x.excluded) writeFileSync(p.log, `${new Date().toISOString()} ${excludedLine(x)}\n`, { flag: 'a' }); } }); }
     catch (e) { setState({ status: 'hold', why: String(e.message) }); throw e; }
-    const out = { status: r.status, why: r.why ?? null, H: r.H, extra_rounds: r.extra_rounds ?? null, report: r.report ?? null, count: (r.count ?? []).map((c) => ({ run_id: c.run_id, ord: c.ord, events_sha256: c.events_sha256, composition_sha256: c.composition_sha256, kind: c.kind, entry: c.entry })) };
+    const out = { status: r.status, why: r.why ?? null, H: r.H, extra_rounds: r.extra_rounds ?? null, report: r.report ?? null, count: (r.count ?? []).map((c) => ({ run_id: c.run_id, ord: c.ord, events_sha256: c.events_sha256, composition_sha256: c.composition_sha256, kind: c.kind, entry: c.entry, excluded: c.excluded ?? null })) };
     writeAtomic(p.result, canonicalJson(out));
     setState({ status: r.status === 'COUNT-DONE' ? 'done' : 'hold', why: r.why ?? null });
     return out;
@@ -306,6 +306,27 @@ export function spawnLogged(argv, { cwd, logFile, spawn: spawnFn = spawn, now = 
     return c;
   } finally { closeSync(fd); }
 }
+
+// E-R18-3 (2): the per-execution exclusion count line (launcher.log), from runTk's onProgress.
+export const excludedLine = (x) => `exec idx=${x.idx} kind=${x.kind} entry=${x.entry} excluded segments=${x.excluded.segments} fsync=${x.excluded.fsync} replay=${x.excluded.replay} pauses=${x.excluded.pauses} pair_rerun=${x.excluded.pair_rerun}`;
+
+// E-R18-3 (5) (CoS 23:15 CET; CONTROL-RESULT-16 L-R16-1, a NAMED LIMIT): the count of kernel 'virtual machine fork' lines
+// (the host snapshot/fork marker, 'crng reseeded due to virtual machine fork') in the kernel log, read-only from /dev/kmsg
+// (O_RDONLY | O_NONBLOCK, read until EAGAIN, nothing written; no seek, so the reader's position is its own). Recorded at
+// each worker session start (sessions.jsonl vm_fork) and printed by the watchdog status. A growing count means the VM
+// was forked/snapshotted while the run was live. The off-box anchor (L-R16-1) comes later, not now.
+export const VM_FORK_RE = /virtual machine fork/;
+export function readKmsg({ path = '/dev/kmsg', io = { openSync, readSync, closeSync } } = {}) {
+  const fd = io.openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK); const b = Buffer.alloc(8192); const out = [];
+  try { for (;;) { let n; try { n = io.readSync(fd, b, 0, b.length, null); } catch (e) { if (e.code === 'EAGAIN') break; if (e.code === 'EPIPE') continue; throw e; } if (!n) break; out.push(b.toString('utf8', 0, n)); } }
+  finally { io.closeSync(fd); }
+  return out.join('\n');
+}
+export function vmForkCount({ read = readKmsg } = {}) {
+  try { return { count: read().split('\n').filter((l) => VM_FORK_RE.test(l)).length, source: '/dev/kmsg' }; }
+  catch (e) { return { count: null, source: '/dev/kmsg', error: String(e.code ?? e.message) }; }
+}
+export const vmForkLine = (v) => `vm-fork: count=${v.count}${v.error ? ` error=${v.error}` : ''} source=${v.source} (named limit L-R16-1)`;
 
 // E-R18-2 (d): one status line for the hourly routine from <run-dir>/pause-summary.json (written by the worker heartbeat), or null.
 export function pauseSummaryLine(runDir) {
@@ -389,6 +410,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       out(r);
       process.stdout.write(`watchdog: why=${r.why} act=${r.act}${r.dryRun ? ' (dry-run)' : ''}: ${r.explain}\n`);
       { const ps = pauseSummaryLine(o.runDir); if (ps) process.stdout.write(`${ps}\n`); }
+      process.stdout.write(`${vmForkLine(vmForkCount())}\n`); // E-R18-3 (5)
       if (r.alert) { process.stdout.write(`ALERT: ${r.alert}\n`); process.exitCode = 2; }
     } catch (e) { process.stdout.write(`ALERT: watchdog could not decide: ${e.message}\n`); process.exitCode = 3; }
   } else done(work(o));

@@ -46,7 +46,11 @@ export const M1_MARGIN_S = 2 * 60 + 30;
 // host pause fraction was 34.8 %), set HOLD-FOR-REVIEW (never silent). A pause is
 // not a 'finding' (never counts against the start-gate finding budget). Kept OUT of TIMING: TIMING is pinned in the
 // plan and its digest, which this ruling leaves unchanged.
-export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.50, cum_min_run_wall_s: 36000 });
+export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.50, cum_min_run_wall_s: 36000, witness_frac: 0.5 });
+// E-R18-3 (CoS 23:15 CET): (3) a single VM pause of G..single_cap_s (600-3600 s) is auto-extended and logged (pause line
+// review_band: true), not a review; only > single_cap_s goes to e5.4 case 2 (review). (4) a tick gap is a VM pause only
+// when the seams.pauseWitness 1 s heartbeat thread saw a gap covering >= witness_frac of it; otherwise it is a 'stall'
+// line and is NOT discounted (silence as before; >= G still reviews). No witness seam = every gap is a stall (fail-closed).
 export const C3_CAP = 4; // e5.4 P2: the 4th clock-gap line in one part sets HOLD-FOR-REVIEW
 const NS = 1000000000n;
 
@@ -54,7 +58,8 @@ export function checkSeams(seams) {
   if (!seams || typeof seams !== 'object') throw new TypeError('supervisor: seams object required (I3)');
   for (const k of SEAM_FNS) if (typeof seams[k] !== 'function') throw new TypeError(`supervisor: seam ${k} missing (I3)`);
   if (seams.hook !== undefined && typeof seams.hook !== 'function') throw new TypeError('supervisor: hook must be a function (I3)');
-  const extra = Object.keys(seams).filter((k) => !SEAM_FNS.includes(k) && k !== 'hook');
+  if (seams.pauseWitness !== undefined && typeof seams.pauseWitness !== 'function') throw new TypeError('supervisor: pauseWitness must be a function (E-R18-3)');
+  const extra = Object.keys(seams).filter((k) => !SEAM_FNS.includes(k) && k !== 'hook' && k !== 'pauseWitness');
   if (extra.length) throw new TypeError(`supervisor: unknown seams ${extra.join(',')} (I3 is closed)`);
   return seams;
 }
@@ -741,7 +746,11 @@ export function classifyTick(ctx, dm, dw, m, w = ctx.seams.wallMs()) {
     return { seq: o.seq, capped };
   };
   if (dm < 0n) { holdRun(ctx, 'clock-mono-back', { mono_delta_ns: String(dm) }); killLive(ctx); return 'mono-back'; } // case 1 (C2; M-A8-169)
-  if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) pauseTick(ctx, dm, dw, m, w, dm < G); // R18 F2: before case 2/4
+  const SINGLE = BigInt(PAUSE_RULE.single_cap_s) * NS;
+  if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2 / E-R18-3: before case 2/4
+    const pz = pauseTick(ctx, dm, dw, m, w, dm <= SINGLE);
+    if (pz.kind === 'pause' && dm >= G && dm <= SINGLE) { evaluateTimeouts(ctx, m, W); return 'pause-band'; } // E-R18-3 (3): auto-extended, no review
+  }
   if (dm >= G) { // case 2: review. Log before act (SEC-PAUSE-4), then re-arm, no timeout evaluation on this tick.
     const g = gapLine('review');
     for (const l of ctx.live.values()) l.lastMono = m; // re-arm (M-A8-166)
@@ -764,6 +773,14 @@ export function classifyTick(ctx, dm, dw, m, w = ctx.seams.wallMs()) {
 // and the cap (recorded on the line) is carried by case 2's HOLD-FOR-REVIEW, which this tick always sets.
 export function pauseTick(ctx, dm, dw, m, w, extend) {
   const gapMs = Number(dm / 1000000n);
+  // E-R18-3 (4): the witness (own-thread 1 s heartbeat) must have seen this gap, else it is a supervisor stall
+  const wf = ctx.seams && ctx.seams.pauseWitness; const wit = wf ? wf(m - dm, m) : null;
+  const vm = typeof wit === 'number' && wit >= PAUSE_RULE.witness_frac * gapMs;
+  if (!vm) {
+    const o = ctx.emit({ kind: 'stall', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs, start_wall_ms: w - dw, end_wall_ms: w,
+      wall_gap_ms: dw, t_wall_ms: w, witness_gap_ms: wit, witness: wf ? 'no-matching-gap' : 'no-witness', parts: [...ctx.live.keys()] });
+    return { ...o, kind: 'stall' };
+  }
   const ps = ctx.pause ?? (ctx.pause = { cum_ms: 0, run_start_wall_ms: null });
   if (ps.run_start_wall_ms === null) ps.run_start_wall_ms = w - dw;
   const cum = ps.cum_ms + gapMs, runWall = Math.max(0, w - ps.run_start_wall_ms);
@@ -771,11 +788,12 @@ export function pauseTick(ctx, dm, dw, m, w, extend) {
     : runWall >= PAUSE_RULE.cum_min_run_wall_s * 1000 && cum > PAUSE_RULE.cum_frac * runWall ? 'cumulative' : null; // CoS 20:30: 10 h floor
   const parts = [...ctx.live.keys()];
   const o = ctx.emit({ kind: 'pause', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs,
-    start_wall_ms: w - dw, end_wall_ms: w, wall_gap_ms: dw, t_wall_ms: w, parts, extended: extend ? parts : [], cum_pause_ms: cum, run_wall_ms: runWall, cap });
+    start_wall_ms: w - dw, end_wall_ms: w, wall_gap_ms: dw, t_wall_ms: w, parts, extended: extend ? parts : [], cum_pause_ms: cum, run_wall_ms: runWall, cap,
+    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit });
   ps.cum_ms = cum;
   if (extend) for (const l of ctx.live.values()) { const t = l.lastMono + dm; l.lastMono = t < m ? t : m; }
   if (cap && extend) setHfr(ctx, [o.seq]);
-  return o;
+  return { ...o, kind: 'pause' };
 }
 function setHfr(ctx, seqs) {
   const all = [...(ctx.hfr?.seqs ?? []), ...seqs];

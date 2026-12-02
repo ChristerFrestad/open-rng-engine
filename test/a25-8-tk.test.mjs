@@ -91,13 +91,14 @@ test('T-K stop rule is exposure-only: it takes no outcome or k_ref, and runTk ne
 });
 
 // A fake execution: 8 parts, hb lines worth hPer part-hours, one tk-sample segment per part with fsync samples.
-function fakeExec(hPer, { review = () => false } = {}) {
+function fakeExec(hPer, { review = () => false, pause = () => false } = {}) {
   let n = 0;
   return async (plan) => {
     n += 1; const ns = BigInt(Math.round((hPer / 8) * 3.6e12)); const ev = [];
     const parts = plan.streams[0].parts.map((_, j) => ({ part: `S01/${j}`, helper_live: true }));
     ev.push({ kind: 'session', session: 1, boot_id: 'b' }, { kind: 'hb', boot_id: 'b', t_mono_ns: '0', parts }, { kind: 'hb', boot_id: 'b', t_mono_ns: String(ns), parts });
     if (review(n)) ev.push({ kind: 'clock-gap', class: 'review', t_mono_ns: '50', mono_delta_ms: '0', seq: 9 });
+    if (pause(n)) ev.push({ kind: 'pause', session: 1, start_mono_ns: '40', end_mono_ns: '60', gap_ms: 0, seq: 10 }); // E-R18-3 (2)
     for (const p of parts) for (let s = 0; s < plan.tk.segs; s++) ev.push({ kind: 'tk-sample', sample: 'segment', part: p.part, seg: s, t0_mono_ns: String(s * 100), t1_mono_ns: String(s * 100 + 99), wal: plan.wal, wal_bytes: 10, mirror_wal_bytes: 10, vmhwm_kb: 1, ckpt_write: true, fsync_ns: Array.from({ length: Math.min(40, Math.ceil(plan.tk.seg_outcomes / plan.wal_batch_outcomes.S01)) }, (_, i) => String(1000 + (i % 7))) });
     return { run_id: plan.run_id, events: ev, events_sha256: 'x' };
   };
@@ -153,4 +154,42 @@ test('T-K samples from a real supervisor run (fake helper): one tk-sample per co
   const batches = plan.streams[0].segs.flat().reduce((a, g) => a + Math.ceil(g / 32), 0);
   assert.equal(s.fsync.length, batches); assert.equal(s.walSegs.filter((x) => x.consecutive).length, 2);
   assert.ok(TK.partHours(ev) >= 0);
+});
+
+// ---------------- E-R18-3 (CoS 23:15 CET; CONTROL-RESULT-16 F-R16-1 / F-R16-2) ----------------
+const SEC = 1000000000n;
+const hbAt = (t, part = 'S01/0') => ({ kind: 'hb', boot_id: 'b', t_mono_ns: String(t), parts: [{ part, helper_live: true }] });
+const pauseLine = (a, b, seq = 7) => ({ kind: 'pause', session: 1, start_mono_ns: String(a), end_mono_ns: String(b), gap_ms: Number((b - a) / 1000000n), seq });
+test('E-R18-3 (1) F-R16-1: H excludes pause time; control probe 600 s running + 300 s pause = 0.1667 part-h (was 0.25)', () => {
+  const ev = [hbAt(0n), pauseLine(300n * SEC, 600n * SEC), hbAt(900n * SEC)];
+  assert.ok(Math.abs(TK.partHours(ev) - 600 / 3600) < 1e-12, String(TK.partHours(ev)));
+  assert.ok(Math.abs(TK.partHours(ev.filter((o) => o.kind !== 'pause')) - 0.25) < 1e-12, 'without the pause line: the old inflated 0.25');
+  // every part is reduced by the overlap, a pause partly outside an hb delta only by its overlap, a stall line is no pause
+  const two = [hbAt(0n, 'a'), hbAt(0n, 'b'), pauseLine(800n * SEC, 1200n * SEC), hbAt(900n * SEC, 'a'), hbAt(900n * SEC, 'b')];
+  assert.ok(Math.abs(TK.partHours(two) - 2 * 800 / 3600) < 1e-12);
+  const st = [hbAt(0n), { kind: 'stall', start_mono_ns: String(300n * SEC), end_mono_ns: String(600n * SEC), gap_ms: 300000 }, hbAt(900n * SEC)];
+  assert.ok(Math.abs(TK.partHours(st) - 0.25) < 1e-12, 'a stall is not discounted');
+  assert.deepEqual(TK.pauseIntervals(ev), [[300n * SEC, 600n * SEC, 7]]);
+});
+test('E-R18-3 (1): the start-gate example (k_ref = 3) uses running-time H: true H 784 -> p 0.018 HOLD; the pause-inflated H (f = 0.35) would be GO', () => {
+  const T = 784 / 0.65; const tNs = BigInt(Math.round(T * 3.6e12)); const pNs = BigInt(Math.round(T * 0.35 * 3.6e12));
+  const events = [hbAt(0n), pauseLine(1n, 1n + pNs), hbAt(tNs), { kind: 'finding' }, { kind: 'finding' }, { kind: 'finding' }];
+  const k = TK.kRefH({ count: [{ run_id: 'x', events_sha256: 'y', events }] });
+  assert.equal(k.k_ref, 3); assert.ok(Math.abs(k.H_ref - 784) < 1e-6, String(k.H_ref));
+  const g = TK.startGate(k); assert.ok(Math.abs(g.mu - 0.5476) < 1e-3, String(g.mu)); assert.ok(Math.abs(g.p - 0.018) < 1e-3, String(g.p)); assert.equal(g.decision, 'HOLD-FOR-REVIEW');
+  const raw = TK.startGate({ k_ref: 3, H_ref: T }); assert.ok(Math.abs(raw.p - 0.054) < 2e-3, String(raw.p)); assert.equal(raw.decision, 'GO', 'the old inflated H flips it');
+});
+test('E-R18-3 (2) F-R16-2: a sample overlapping a pause is excluded (like a review interval) and counted; a pair with one is re-run and logged', async () => {
+  const seg = (t0, t1, seg = 0) => ({ kind: 'tk-sample', sample: 'segment', part: 'S01/0', seg, t0_mono_ns: String(t0), t1_mono_ns: String(t1), wal: true, wal_bytes: 1, mirror_wal_bytes: 1, vmhwm_kb: 1, ckpt_write: true, fsync_ns: [1, 2, 3] });
+  const s = TK.samplesFromEvents([pauseLine(150n, 160n), seg(100, 199), seg(200, 299, 1), { kind: 'tk-sample', sample: 'replay', ns: 5, t0_mono_ns: '155', t1_mono_ns: '170' }]);
+  assert.equal(s.review, true); assert.deepEqual(s.fsync.map((x) => x.review), [true, true, true, false, false, false]);
+  assert.deepEqual(s.excluded, { segments: 1, fsync: 3, replay: 1, pauses: 1 }); assert.deepEqual(s.excluded_by, [7]);
+  const none = TK.samplesFromEvents([seg(100, 199)]); assert.deepEqual(none.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 0 });
+  const prog = [];
+  const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: fakeExec(3.2, { pause: (n) => n === 1 }), onProgress: (x) => prog.push(x) });
+  assert.equal(r.count.filter((x) => x.kind === 'grid').length, NO_FILL2.length * 10 + 2, 'the WAL-on/off pair overlapping a pause is re-run (2 extra executions)');
+  assert.equal(r.count[0].excluded.pauses, 1); assert.ok(r.count[0].excluded.segments >= 1);
+  assert.equal(r.count.filter((x) => x.excluded.pair_rerun).length, 1, 'the pair close is logged as re-run');
+  assert.ok(prog.every((x) => x.excluded && Number.isInteger(x.excluded.fsync)), 'a per-execution exclusion count in every progress record');
+  assert.ok(Object.values(r.report.entries).every((x) => x.overhead.n === 5), 'n_min still met with the re-run pair');
 });

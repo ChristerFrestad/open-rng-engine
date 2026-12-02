@@ -78,11 +78,18 @@ export function tqTrigger(input) {
 
 // Exposure from MACed hb lines (e5 J4): part-hours of generation = sum over parts of wall time with a live helper.
 // hb lines: [{ part, t_mono_ns: bigint, boot_id, helper_live: bool }] in log order, MAC already verified by the caller.
-export function exposureFromHb(hbs) {
+// E-R18-3 (1) (CoS 23:15 CET; CONTROL-RESULT-16 F-R16-1): pauses = recorded VM pause intervals [[start_ns, end_ns]] (bigint,
+// same boot's monotonic clock); each interval's overlap with an hb-to-hb delta is subtracted, so H is running time. No
+// pauses = the old sum.
+export function exposureFromHb(hbs, pauses = []) {
   const last = new Map(); let ns = 0n;
   for (const h of hbs) {
     const prev = last.get(h.part);
-    if (prev && prev.helper_live && h.helper_live && h.t_mono_ns > prev.t_mono_ns && h.boot_id === prev.boot_id) ns += h.t_mono_ns - prev.t_mono_ns;
+    if (prev && prev.helper_live && h.helper_live && h.t_mono_ns > prev.t_mono_ns && h.boot_id === prev.boot_id) {
+      let d = h.t_mono_ns - prev.t_mono_ns;
+      for (const [a, b] of pauses) { const lo = a > prev.t_mono_ns ? a : prev.t_mono_ns, hi = b < h.t_mono_ns ? b : h.t_mono_ns; if (hi > lo) d -= hi - lo; }
+      ns += d > 0n ? d : 0n;
+    }
     last.set(h.part, h);
   }
   return Number(ns) / 3.6e12;
