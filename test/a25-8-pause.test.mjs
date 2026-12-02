@@ -17,10 +17,14 @@ const S = 1000000000n, MIN = 60n * S, H2 = 7200n * S;
 const PLAN = { M: 3000, N: 2, S: 2, B: 32, workers: 1 };
 
 // steps: [[delay_ms after the slow spawn, dMonoNs (bigint), dWallMs]]
-// FLAKE-PAUSE65: atUp: [dMonoNs, dWallMs] applied in one step once the gated helper reports it is running (<gate>.up; the
-// backstop is loaded and proved, so a kill cannot race the child's startup), so the next tick sees it whatever the timing; onReview(step, release) runs inside the emit of the first review clock-gap line, i.e.
-// after that tick read its clocks; gate: the helper is silent until release() (fault 'gate:<path>'), not a 3 s sleep.
-async function session({ d, steps = [], slow = true, boot = 'boot-1', onCtx, runSession = RUN, atUp, onReview, gate = false } = {}) {
+// FLAKE-PAUSE65: gate: the helper is silent until release() (fault 'gate:<path>'), not a 3 s sleep; it writes <gate>.up once
+// running (backstop loaded and proved, so a kill cannot race the child's startup).
+// atUp: [dMonoNs, dWallMs] applied in one step once the helper is up, so the next tick sees it whatever the timing.
+// onReview(step, release) runs inside the emit of the first review clock-gap line, i.e. after that tick read its clocks.
+// ticks: a queue of [dMonoNs, dWallMs] or 'release', one entry per tick boundary once the helper is up (test-harness per-tick
+// hook, CoS 07:43): the supervisor reads ctx.tickMs right after a tick and before arming the next, so a getter on it runs
+// between ticks; each tick therefore observes at most one step, whatever the event-loop timing.
+async function session({ d, steps = [], slow = true, boot = 'boot-1', onCtx, runSession = RUN, atUp, onReview, gate = false, ticks } = {}) {
   const plan = E.a8Plan(PLAN);
   let mOff = 0n, wOff = 0;
   const gp = join(d, 'gate'); const release = () => { try { writeFileSync(gp, ''); } catch { /* scratch already removed */ } };
@@ -32,6 +36,18 @@ async function session({ d, steps = [], slow = true, boot = 'boot-1', onCtx, run
     return base(...a);
   };
   const step = (dm, dw) => { mOff += dm; wOff += dw; };
+  if (ticks) {
+    const q = [...ticks]; const inner0 = onCtx;
+    onCtx = (ctx) => {
+      inner0?.(ctx); const ms = ctx.tickMs;
+      Object.defineProperty(ctx, 'tickMs', { configurable: true, enumerable: true, get() {
+        if (q.length && existsSync(`${gp}.up`)) {
+          const x = q.shift(); if (x === 'release') release(); else step(x[0], x[1]);
+        }
+        return ms;
+      } });
+    };
+  }
   if (onReview) {
     const inner = onCtx; let fired = false;
     onCtx = (ctx) => { inner?.(ctx); const em = ctx.emit; ctx.emit = (o, ...x) => { const r = em(o, ...x); if (!fired && o?.kind === 'clock-gap' && o.class === 'review') { fired = true; onReview(step, release); } return r; }; };
@@ -113,14 +129,18 @@ reg('T-PAUSE (g) dm < 0 (mono steps back between two ticks): FINDING + HOLD, cau
 });
 
 reg('T-PAUSE (h) four pure gaps in one part: the 4th sets HOLD-FOR-REVIEW (C3)', async () => {
-  const d = fresh(); const r = await session({ d, steps: [[200, 0n, 7200000], [500, 0n, 7200000], [800, 0n, 7200000], [1100, 0n, 7200000]] });
+  // FLAKE-PAUSE65 (CoS 07:43): one wall step per tick boundary (was setTimeouts at 200/500/800/1100 ms; a stall merged two
+  // pure gaps into one, so only 3 lines and no C3). The helper speaks only after the 4th gap was classified.
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 7200000], [0n, 7200000], [0n, 7200000], [0n, 7200000], 'release'] });
   assert.equal(r.status, 'hold-for-review', JSON.stringify(r));
   const g = kinds(d, 'clock-gap'); assert.equal(g.length, 4); assert.ok(g.every((x) => x.class === 'pure'));
   const h = kinds(d, 'hold-for-review'); assert.equal(h.length, 1); assert.deepEqual(h[0].clock_gap_seqs, [g[3].seq]);
 });
 
 reg("T-PAUSE (h') three pure, then a review 4th: HFR, re-arm, a helper still silent W later is FINDING + HOLD", async () => {
-  const d = fresh(); const r = await session({ d, steps: [[200, 0n, 7200000], [400, 0n, 7200000], [600, 0n, 7200000], [800, H2, 7200000], [1100, 301n * S, 301000]] });
+  // FLAKE-PAUSE65: per-tick steps (a stall merged the review +2 h and the +301 s into one review gap -> hold-for-review).
+  // 'release' after the +301 s tick only matters if no timeout fired there (M-A8-175q).
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 7200000], [0n, 7200000], [0n, 7200000], [H2, 7200000], [301n * S, 301000], 'release'] });
   assert.equal(r.status, 'hold', JSON.stringify(r));
   const g = kinds(d, 'clock-gap'); assert.equal(g.length, 4); assert.equal(g[3].class, 'review');
   assert.ok(kinds(d, 'hold-for-review').length >= 1);
@@ -128,7 +148,8 @@ reg("T-PAUSE (h') three pure, then a review 4th: HFR, re-arm, a helper still sil
 });
 
 reg('T-PAUSE (i) silent 4 min mono, a pure tick, still silent: FINDING when mono staleness reaches W (no re-arm)', async () => {
-  const d = fresh(); const r = await session({ d, steps: [[200, 240n * S, 240000], [500, 0n, 7200000], [800, 61n * S, 61000]] });
+  // FLAKE-PAUSE65: per-tick steps (a stall merged the +240 s and the pure +2 h wall jump: dm 240 s > SLACK, so no pure line).
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[240n * S, 240000], [0n, 7200000], [61n * S, 61000], 'release'] });
   assert.equal(r.status, 'hold', JSON.stringify(r));
   assert.equal(kinds(d, 'clock-gap').filter((g) => g.class === 'pure').length, 1);
   assert.ok(kinds(d, 'finding').some((o) => o.cause === 'watchdog-timeout'));
@@ -171,6 +192,9 @@ const MUT = [
   { id: 'M-A8-172', kills: ['i'], edits: [["const g = gapLine('pure');", "const g = gapLine('pure'); for (const l of ctx.live.values()) l.lastMono = m;"]] },
   { id: 'M-A8-173', kills: ['a'], edits: [["const g = gapLine('pure');", "const g = gapLine('review');"]] }, // a pure tick logged as an excluding (review) tick; also killed in the T-K report tests
   { id: 'M-A8-175p', kills: ['d'], edits: [["evaluateTimeouts(ctx, m, W); // case 4", "if (!ctx.hfr) evaluateTimeouts(ctx, m, W); // case 4"]] }, // FLAKE-PAUSE65: HFR->HOLD escalation missed after the re-arm
+  { id: 'M-A8-175q', kills: ["h'"], edits: [["evaluateTimeouts(ctx, m, W); // case 4", "if (!ctx.hfr) evaluateTimeouts(ctx, m, W); // case 4"]] }, // FLAKE-PAUSE65: same edit as 175p, killed on its own by (h') (C3 then review)
+  { id: 'M-A8-176h', kills: ['h'], edits: [["if (n >= C3_CAP) capped.push(k);", "if (n > C3_CAP) capped.push(k);"]] }, // FLAKE-PAUSE65: C3 off by one (5th line, not the 4th)
+  { id: 'M-A8-176i', kills: ['i'], edits: [["if (m - l.lastMono > W && !l.timedOut) {", "if (m - l.lastMono > W + W && !l.timedOut) {"]] }, // FLAKE-PAUSE65: watchdog at 2W, not W
   { id: 'M-A8-174a', kills: ['j'], edits: [["if (ctx.hfr) { emit({ kind: 'refused', why: 'hold-for-review', session });", "if (ctx.hfr && false) { emit({ kind: 'refused', why: 'hold-for-review', session });"], ["const canStart = () => !ctx.haltRun && !ctx.hfr && !ctx.stopReq;", "const canStart = () => !ctx.haltRun && !ctx.stopReq;"], ["if (ctx.hfr) { p.status = 'paused'; return; }", "if (false) { p.status = 'paused'; return; }"]] }, // all three HFR start gates removed (each alone is covered by the others)
   { id: 'M-A8-174b', kills: ['j'], edits: [["ctx.emit({ kind: 'hold-for-review-lift',", "ctx.c3.clear(); ctx.emit({ kind: 'hold-for-review-lift',"]] },
 ];
