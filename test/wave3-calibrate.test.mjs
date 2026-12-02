@@ -46,6 +46,17 @@ test('release: the wave-2 shape with the seven wave-3 digests; every refusal is 
   assert.match(g([], ['VERDICT: PASS', `commit: ${repoHead().slice(0, 7)}`, ...SHAPE].join('\n')), /wave3-statistic\.mjs digest null/);
   assert.match(W.guard(['node', 'x']), /--after-control/);
 });
+// O-R9-1 (CONTROL-RESULT-9; CoS 08:51): a duplicate key is refused however it is spelled (\/ escape, \u escape), at any position
+const escForms = (id) => [id.replace('/', '\\/'), id.replace(/[a-z]/, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)];
+test('O-R9-1: --mcal-file refuses duplicate keys, including escaped duplicates (\\/ and \\u), never last-wins', () => {
+  const id = ENTRIES[3].id; assert.ok(id.includes('/'));
+  for (const alt of escForms(id)) {
+    assert.equal(JSON.parse(`{"${alt}": 1}`)[id], 1, 'the escaped spelling decodes to the same key');
+    for (const bad of [`{"${id}": 2e7, "${alt}": 3e7}`, `{"${alt}": 3e7, "${id}": 2e7}`, `{"${alt}": 2e7, "${alt}": 2e7}`])
+      assert.throws(() => W.loadMcal(['--mcal-file', 'm'], { readBytes: () => Buffer.from(bad) }), /named more than once/, bad);
+  }
+  assert.equal(W.loadMcal(['--mcal-file', 'm'], { readBytes: () => Buffer.from(`{"${escForms(id)[0]}": 2e7}`) }).values[id], 2e7, 'one escaped key alone is fine');
+});
 test('--mcal-file: by entry id, dense with the evidence layout and >= 1e6 outcomes, bound by the release', () => {
   const id = ENTRIES[3].id; const file = JSON.stringify({ [id]: 2e7 }); const rb = () => Buffer.from(file);
   const mc = W.loadMcal(['--mcal-file', 'm.json'], { readBytes: rb }); assert.equal(W.mCalFor(ENTRIES[3], mc), 2e7); assert.equal(W.mCalFor(ENTRIES[4], mc), 1e7);

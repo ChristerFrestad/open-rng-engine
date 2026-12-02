@@ -106,3 +106,9 @@ test('strict argv: --cap-core-h (default 10, max 60), --reps, --entries, pending
   assert.equal(L.CHUNK, 25); assert.deepEqual(L.RELEASE_VERDICTS, ['VERDICT: PASS', 'VERDICT: PASS-WITH-FINDINGS (no Medium or higher)']);
   assert.deepEqual(readdirSync(SCR).filter((x) => x.endsWith('.tmp')), []);
 });
+test('O-R9-1: duplicateJsonKey decodes keys as JSON does, any depth; strings with quotes and braces do not confuse it', () => {
+  const D = L.duplicateJsonKey;
+  assert.equal(D('{"a/b":1,"a\\/b":2}'), 'a/b'); assert.equal(D('{"q":1,"\\u0071":2}'), 'q'); assert.equal(D('{"a":1,"a":1}'), 'a');
+  assert.equal(D('{"x":{"k":1,"k":2}}'), 'k'); assert.equal(D('[{"k":1},{"k":2}]'), null, 'same key in two objects is not a duplicate');
+  assert.equal(D('{"a":"}\\"","b":"\\\\","c":[1,{"d":null}]}'), null); assert.equal(D('{}'), null); assert.equal(D(' { "a" : 1 , "b" : 2 } '), null);
+});

@@ -47,6 +47,26 @@ export function parseRun(argv, nEntries, R0) {
   }
   return { R, idx, entries: e === undefined ? 'all' : idx.join(',') };
 }
+// O-R9-1 (CONTROL-RESULT-9 7ac58c41; CoS 08:51): JSON.parse keeps the last of duplicate keys, and a raw-text search
+// misses an escaped spelling ("a\/b" is the key "a/b"). This walks the (already JSON.parse-valid) text, decodes every
+// key exactly as JSON does and returns the first key named twice in one object, at any depth; null if none.
+export function duplicateJsonKey(raw) {
+  let i = 0; const ws = () => { while (i < raw.length && ' \t\n\r'.includes(raw[i])) i += 1; };
+  const str = () => { const s0 = i; i += 1; while (raw[i] !== '"') i += raw[i] === '\\' ? 2 : 1; i += 1; return JSON.parse(raw.slice(s0, i)); };
+  let found = null;
+  const val = () => {
+    ws(); const c = raw[i];
+    if (c === '{') {
+      i += 1; const seen = new Set(); ws();
+      if (raw[i] === '}') { i += 1; return; }
+      for (;;) { ws(); const k = str(); if (seen.has(k) && found === null) found = k; seen.add(k); ws(); i += 1; val(); ws(); if (raw[i] === ',') { i += 1; continue; } i += 1; return; }
+    }
+    if (c === '[') { i += 1; ws(); if (raw[i] === ']') { i += 1; return; } for (;;) { val(); ws(); if (raw[i] === ',') { i += 1; continue; } i += 1; return; } }
+    if (c === '"') { str(); return; }
+    while (i < raw.length && !',]} \t\n\r'.includes(raw[i])) i += 1;
+  };
+  val(); return found;
+}
 // --mcal-file: null when absent; else { path, sha256, values }. validate(e, v) throws for a value the wave refuses.
 export function loadMcal(argv, entries, validate, { readBytes = (f) => readFileSync(f) } = {}) {
   const f = oneArg(argv, '--mcal-file');
@@ -55,13 +75,13 @@ export function loadMcal(argv, entries, validate, { readBytes = (f) => readFileS
   let bytes; try { bytes = readBytes(f); } catch (e) { throw new Error(`--mcal-file ${f}: ${e.code || e.message}`); }
   const raw = Buffer.from(bytes).toString('utf8');
   let o; try { o = JSON.parse(raw); } catch { throw new Error(`--mcal-file ${f}: not JSON`); }
+  const dup = duplicateJsonKey(raw); if (dup !== null) throw new Error(`--mcal-file: ${dup} named more than once`);
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`--mcal-file ${f}: must be a JSON object keyed by entry id`);
   const keys = Object.keys(o); if (!keys.length) throw new Error(`--mcal-file ${f}: empty`);
   const byId = new Map(entries.map((e) => [e.id, e]));
   for (const k of keys) {
     if (!byId.has(k)) throw new Error(`--mcal-file: unknown entry id ${k}`);
     if (!Number.isSafeInteger(o[k]) || o[k] < 1) throw new Error(`--mcal-file: ${k}: M_cal must be a positive integer`);
-    if (raw.split(JSON.stringify(k)).length > 2) throw new Error(`--mcal-file: ${k} named more than once`);
     validate(byId.get(k), o[k]);
   }
   return { path: f, sha256: sha256(bytes), values: Object.freeze({ ...o }) };
