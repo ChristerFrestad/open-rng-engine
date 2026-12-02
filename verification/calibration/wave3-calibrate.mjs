@@ -55,7 +55,9 @@ export function dryRun(argv) {
   const est = L.costEstimate({ wave: WAVE, rows, R, cap_core_h, workers: Math.max(1, Math.min(availableParallelism(), 8)), basis: COST_BASIS });
   // O-R10-1 (CONTROL-RESULT-10 97230484; CoS 10:15): total_core_h is a quiet-box single-thread estimate; the release
   // budget is the loaded figure (control round 10 under suite load, load average ~11), still with the cap of 10.
-  const full = argv.indexOf('--entries') < 0 && argv.indexOf('--reps') < 0;
+  // O-R12-1 (CONTROL-RESULT-12 3ef65a3d; CoS 13:42): the loaded figure is for the default plan, decided by the effective
+  // VALUES (R = 1000, all 12 entries in order, every M_cal at its default), not by whether --reps / --entries are present.
+  const full = R === W1.A6.R && idx.length === ENTRIES.length && idx.every((v, i) => v === i) && rows.every((r) => r.M_cal === mCal(ENTRIES[r.index]));
   return { ...est, estimate_kind: 'quiet-box single-thread estimate (total_core_h)', loaded_core_h: full ? LOADED_CORE_H : null,
     loaded_basis: LOADED_BASIS, release_budget_core_h: full ? LOADED_CORE_H : null,
     text: `wave 3: ${est.total_core_h} core-h quiet-box single-thread estimate; ${full ? `${LOADED_CORE_H.toFixed(1)} core-h loaded (release budget)` : 'loaded figure: defaults only'}; cap ${cap_core_h}` };

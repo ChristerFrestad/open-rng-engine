@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { ENTRIES, STREAM_BASE, mCal, layoutCheck, replicate, refSource } from '../verification/calibration/wave3-source.mjs';
 import * as W from '../verification/calibration/wave3-calibrate.mjs';
 import { repoHead } from '../verification/calibration/calib-lib.mjs';
@@ -97,4 +99,22 @@ test('the tool: shared run loop (WAL + checkpoint), per-thread CPU, results reco
   const row = W.rowOf(ENTRIES[9], 41088100, Array.from({ length: 1000 }, (_, rep) => ({ rep, p: (rep + 0.5) / 1000, outcomes: 41088100 })));
   assert.equal(row.k, 410881); assert.equal(row.df, 410240); assert.equal(row.lambda, 100); assert.equal(row.reps, 1000);
   assert.equal(S.STATISTIC_ID, 'open-rng-engine/wave3-statistic/v1');
+});
+
+// O-R12-1 (CONTROL-RESULT-12 3ef65a3d; CoS 13:42): the release command passes --reps 1000 (and may pass --entries / an
+// M_cal file at the defaults); the loaded release budget follows the effective values, not the presence of the flags.
+test('O-R12-1: dry-run loaded figure is decided by values: default R / entries / M_cal with flags -> 5.0; any other value -> null', () => {
+  const D = (a) => W.dryRun(['node', 'x', '--dry-run', ...a]);
+  const all = Array.from({ length: 12 }, (_, i) => i).join(',');
+  const dir = mkdtempSync(join(tmpdir(), 'o-r121-'));
+  try {
+    const def = join(dir, 'mcal-default.json'); writeFileSync(def, JSON.stringify(Object.fromEntries(ENTRIES.map((e) => [e.id, mCal(e)]))));
+    const up = join(dir, 'mcal-up.json'); writeFileSync(up, JSON.stringify({ [ENTRIES[0].id]: 2e7 }));
+    for (const a of [[], ['--reps', '1000'], ['--entries', all], ['--reps', '1000', '--entries', all, '--mcal-file', def], ['--reps', '1000', '--cap-core-h', '10', '--mcal-file', def]]) {
+      const d = D(a); assert.equal(d.loaded_core_h, W.LOADED_CORE_H, a.join(' ')); assert.equal(d.release_budget_core_h, W.LOADED_CORE_H, a.join(' ')); assert.match(d.text, /5\.0 core-h loaded \(release budget\)/, a.join(' '));
+    }
+    for (const a of [['--reps', '999'], ['--entries', '0'], ['--entries', [...all.split(',')].reverse().join(',')], ['--mcal-file', up]]) {
+      const d = D(a); assert.equal(d.loaded_core_h, null, a.join(' ')); assert.equal(d.release_budget_core_h, null, a.join(' ')); assert.match(d.text, /loaded figure: defaults only/, a.join(' '));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
