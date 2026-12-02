@@ -14,6 +14,9 @@ import { Worker } from 'node:worker_threads';
 // parent's own ETIMEDOUT for the backstop's pre-proof exemption, L-R10-2/L-R11-1) keep the plain spawnSync limit.
 export const PAUSE_AWARE_MIN_MS = 5000, PAUSE_TICK_MS = 1000, PAUSE_GAP_MS = 2000, PAUSE_CEIL_MS = 3_600_000;
 const WATCH = new URL('./pause-aware-watch.mjs', import.meta.url);
+// R18-H1 (gate HOLD 32479fa, check:ph0 N-A19-1 plain-node step): the watchdog Worker gets execArgv [] so it never inherits
+// the parent's flags (a parent started with --input-type=module -e made the Worker fail: ERR_INPUT_TYPE_NOT_ALLOWED). Under
+// the npm test preload the backstop's Worker hook still adds its --import to the empty list.
 
 // HoQ A20 M-A20-1: env is passed to the child only when the caller gives one; by default the child inherits
 // process.env unchanged (no opt-out is ever added here).
@@ -24,7 +27,7 @@ export function runChecked(label, args, { timeoutMs, cwd, env, _injectGapForTest
   let w = null; const F = aware ? new Int32Array(new SharedArrayBuffer(5 * 4)) : null;
   try {
     if (aware) {
-      w = new Worker(WATCH, { workerData: { ppid: process.pid, limitMs: timeoutMs, tickMs: PAUSE_TICK_MS, gapMs: PAUSE_GAP_MS, sab: F.buffer, label, inject: _injectGapForTest } });
+      w = new Worker(WATCH, { execArgv: [], workerData: { ppid: process.pid, limitMs: timeoutMs, tickMs: PAUSE_TICK_MS, gapMs: PAUSE_GAP_MS, sab: F.buffer, label, inject: _injectGapForTest } });
       w.unref();
       if (Atomics.wait(F, 1, 0, 30_000) === 'timed-out' && Atomics.load(F, 1) !== 1) assert.fail(`CHILD-FAILED: ${label} pause-aware watchdog did not start`);
     }
