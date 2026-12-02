@@ -85,8 +85,12 @@ export function scriptFileFinding(rel, head) {
 export function scriptFileFindings(root = ROOT, files, read = (rel) => readFileSync(join(root, rel)).subarray(0, 128).toString('latin1')) {
   const f = [];
   for (const rel of files ?? walk(root)) {
+    // L-R8-3 (CoS 05:52): the extension decides first (no read needed), so an unreadable .sh is still red; a read
+    // error other than ENOENT (a file that vanished mid-walk) is itself a finding, never a silent skip.
+    const byExt = scriptFileFinding(rel, '');
+    if (byExt) { f.push(byExt); continue; }
     let head = '';
-    try { head = read(rel); } catch { continue; }
+    try { head = read(rel); } catch (e) { if (e?.code === 'ENOENT') continue; f.push(`G-45: ${rel} unreadable (${e?.code ?? String(e?.message ?? e)})`); continue; }
     const why = scriptFileFinding(rel, head);
     if (why) f.push(why);
   }

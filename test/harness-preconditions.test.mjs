@@ -79,7 +79,7 @@ test('rule 17(i): expected counts are the frozen numbers', () => {
 test('self-test: every fixture as expected, all 81 mutants killed, none PATCH-FAILED', async () => {
   const r = await selfTest();
   assert.deepEqual(r.fails, []);
-  assert.equal(r.mutants.length, 92);
+  assert.equal(r.mutants.length, 94); // +MU-93, MU-94 (L-R8-3, CoS 05:52)
   assert.ok(r.mutants.every((m) => m.status === 'KILLED'));
 });
 
@@ -268,4 +268,24 @@ test('H-4 tu01 parser: empty, blank, hex and signed fields are malformed', () =>
   for (const p of ['0', '1', '0.5', '1.0000000000000001e-05', '2.2250738585072014e-308']) {
     assert.equal(c.parseTu01(`${head}BigCrush\traw\t0\tname\t${p}\n`).error, undefined, p);
   }
+});
+
+// L-R8-3 (CoS 05:52, CONTROL-RESULT-8 b8probe): the G-45 static scan checks the extension before reading, and a
+// read error other than ENOENT is a finding. A real tree: tools/evil.sh and tools/evil at chmod 000, tools/visible.sh.
+test('L-R8-3: a chmod-000 evil.sh is red by its extension; an unreadable extensionless file is red; a readable .sh too', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path'); const { tmpdir } = await import('node:os');
+  const d = mkdtempSync(join(tmpdir(), 'rng-l-r8-3-'));
+  try {
+    mkdirSync(join(d, 'tools'));
+    for (const n of ['evil.sh', 'evil', 'visible.sh']) writeFileSync(join(d, 'tools', n), n === 'evil' ? '#!/bin/sh\necho x\n' : 'echo x\n');
+    writeFileSync(join(d, 'tools', 'ok.mjs'), 'export {};\n');
+    chmodSync(join(d, 'tools', 'evil.sh'), 0o000); chmodSync(join(d, 'tools', 'evil'), 0o000);
+    const f = scriptFileFindings(d);
+    assert.ok(f.includes('G-45: tools/evil.sh is a .sh script (no interpreter scripts in the repo)'), f.join('\n'));
+    assert.ok(f.includes('G-45: tools/visible.sh is a .sh script (no interpreter scripts in the repo)'), f.join('\n'));
+    if (process.getuid?.() !== 0) assert.ok(f.includes('G-45: tools/evil unreadable (EACCES)'), f.join('\n'));
+    assert.equal(f.filter((x) => x.includes('ok.mjs')).length, 0);
+    const gone = scriptFileFindings(d, ['tools/gone.mjs']); assert.deepEqual(gone, [], 'ENOENT (vanished) is skipped');
+  } finally { try { chmodSync(join(d, 'tools', 'evil.sh'), 0o600); chmodSync(join(d, 'tools', 'evil'), 0o600); } catch { /* gone */ } rmSync(d, { recursive: true, force: true }); }
 });

@@ -234,6 +234,11 @@ export function fixtureCases(m, root = ROOT) {
     ['G-45 C source (tu01 driver) is green', true, () => sf('verification/harness/tu01-driver.c', '/* c */\n')],
     ['G-45 tree walk: a .py file under verification/ is red (no directory exemption)', false, () => sfs(['verification/x.py'], { 'verification/x.py': '' })],
     ['G-45 tree walk: a .sh file under test/ is red (no directory exemption)', false, () => sfs(['test/fixtures/x.sh'], { 'test/fixtures/x.sh': '' })],
+    // L-R8-3 (CoS 05:52): extension first; a non-ENOENT read error is a finding; a vanished file (ENOENT) is skipped
+    ['G-45 unreadable .sh (EACCES) is red by its extension', false, () => E.scriptFileFindings(root, ['tools/evil.sh'], () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); })],
+    ['G-45 unreadable extensionless file (EACCES) is red', false, () => E.scriptFileFindings(root, ['tools/evil'], () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); })],
+    ['G-45 a .sh whose read reports ENOENT is still red by its extension', false, () => E.scriptFileFindings(root, ['tools/gone.sh'], () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); })],
+    ['G-45 a file that vanished mid-walk (ENOENT) is skipped', true, () => E.scriptFileFindings(root, ['tools/gone.mjs'], () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); })],
     ['G-45 tracked tree has no interpreter scripts', true, () => E.scriptFileFindings(root)],
     ['EG-3 assertEvidenceRunReady refuses while NOT-READY', false, () => { try { E.assertEvidenceRunReady(root); return []; } catch (e) { return [String(e.message)]; } }],
   ];
@@ -604,8 +609,8 @@ export const MUTANTS = [
   ['MU-56 Dieharder rows list edited', 'code', 'counts.mjs', [['["dab_monobit2", null]', '["dab_monobit2", 12]']]],
   ['MU-57 (HM-19) .py not treated as a script', 'code', 'evidence-entry.mjs', [["'fish', 'py', ", "'fish', "]]],
   ['MU-58 (HM-19) non-node shebang not checked', 'code', 'evidence-entry.mjs', [["if (h.startsWith('#!') && ", "if (false && "]]],
-  ['MU-59 (HM-21) verification/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    let head = '';\n    try { head = read(rel); }", "    if (rel.startsWith('verification/')) continue;\n    let head = '';\n    try { head = read(rel); }"]]],
-  ['MU-60 (HM-19) test/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    let head = '';\n    try { head = read(rel); }", "    if (rel.startsWith('test/')) continue;\n    let head = '';\n    try { head = read(rel); }"]]],
+  ['MU-59 (HM-21) verification/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    const byExt = scriptFileFinding(rel, '');\n", "    if (rel.startsWith('verification/')) continue;\n    const byExt = scriptFileFinding(rel, '');\n"]]],
+  ['MU-60 (HM-19) test/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    const byExt = scriptFileFinding(rel, '');\n", "    if (rel.startsWith('test/')) continue;\n    const byExt = scriptFileFinding(rel, '');\n"]]],
   // H-3 / H-4 / H-5 (HoQ 4c7adda0/f575fe1f), HoQ's survivor numbering in the label.
   ['MU-61 (Q01) isP upper bound 1.0000001', 'code', 'counts.mjs', [['x >= 0 && x <= 1;', 'x >= 0 && x <= 1.0000001;']]],
   ['MU-62 (Q08) BigCrush row-order check off', 'code', 'counts.mjs', [["if (row.battery !== 'BigCrush' || row.stream !== s || row.index !== i) f.push", 'if (false) f.push']]],
@@ -639,6 +644,8 @@ export const MUTANTS = [
   ['MU-90 (G-50) TestU01 header numbers Number()-parsed', 'code', 'counts.mjs', [["    if (!TU01_INDEX.test(String(head[k]))) return { error: `malformed header ${k}=${JSON.stringify(head[k])}` };\n", '']]],
   ['MU-91 (G-50) Dieharder p-value parser lenient', 'code', 'counts.mjs', [['const DH_P = /^(?:0|1|0\\.[0-9]+(?:[eE][-+]?[0-9]+)?|1\\.0+)$/;', 'const DH_P = /^[0-9.eE+-]+$/;']]],
   ['MU-92 (G-54) collection stamp not checked', 'code', 'collector.mjs', [['  if (grant) { const g = grantStampError(result); if (g) f.push(g); }\n', '']]],
+  ['MU-93 (L-R8-3) script extension checked only after a successful read', 'code', 'evidence-entry.mjs', [["    if (byExt) { f.push(byExt); continue; }\n", '']]],
+  ['MU-94 (L-R8-3) a non-ENOENT read error skipped (fail-open)', 'code', 'evidence-entry.mjs', [["if (e?.code === 'ENOENT') continue; f.push(", 'continue; f.push(']]],
   ['MU-23 p-value range check removed', 'code', 'counts.mjs', [['return typeof x === \'number\' && Number.isFinite(x) && x >= 0 && x <= 1;', 'return true;']]],
 ];
 
