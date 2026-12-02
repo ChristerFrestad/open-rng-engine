@@ -348,7 +348,7 @@ test('D22-4 + real helper: the evidence helper under the backstop counts, and it
 
 // R11 (CoS 11:08): a real evidence-helper part under the backstop is not voided by the proof-dir lifecycle: the launcher
 // keeps the part's proof dir at spawn, reads the proof after close, and releases it (gone before this process exits).
-test('R11 real helper: the kept proof is read after close (part counted, not voided) and its dir is released', { skip: PRELOADED_PARENT ? false : 'needs the preloaded parent (npm test)' }, async () => {
+test('R11 real helper: the kept proof is read after close (part counted, not voided) and its dir is released', async () => {
   const id = 'shuffle/adjacency-mod4/n-52';
   const plan = P.buildPlan({ runId: 'real11', M: { [id]: 40 }, N: 2 });
   const stream = plan.streams[0];
@@ -359,6 +359,9 @@ test('R11 real helper: the kept proof is read after close (part counted, not voi
   try {
     const res = await L.runStreamCore(plan, stream, { spawnPart, runDir: dir, consumers: await L.wave1Consumers(stream), expect: expect(), grant: grantView(), manifestSha256: man.manifestSha256 });
     assert.equal(res.counted, true, JSON.stringify(res.attempts));
+    assert.equal(kids.length, 2);
+    // the proof-dir checks need the preload (the j-calib copy runs this file bare: there the part counting above is the check)
+    if (!PRELOADED_PARENT) return;
     const paths = kids.map((c) => MARKED().childProofPath(c));
     assert.equal(paths.length, 2); assert.ok(paths.every((q) => typeof q === 'string' && new RegExp(`/ebs-proof-${process.pid}-\\d+-[A-Za-z0-9]{6}/${process.pid}-\\d+$`).test(q)), JSON.stringify(paths));
     assert.deepEqual(paths.filter((q) => existsSync(join(q, '..'))), [], 'each part proof dir released after the launcher read it');

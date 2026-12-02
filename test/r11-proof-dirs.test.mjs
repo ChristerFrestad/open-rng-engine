@@ -103,6 +103,9 @@ const run = (args, env) => new Promise((r) => { const c = spawn(process.execPath
   assert.deepEqual(proofDirsIn(T), [], 'nothing left after the parent itself was SIGKILLed');
 });
 
+// These tests exist only under the preload (npm test): without it they FAIL loudly (CoS 11:41: no skip, no vacuous pass).
+const assertPreload = () => assert.ok(MARKED() !== null && typeof MARKED().keepChildProof === 'function', 'R11: this test needs the entropy-backstop preload (run via npm test / --import tools/ci/entropy-backstop.mjs)');
+
 // ---------------- supervisor path (CoS 11:13 item 1) ----------------
 async function session(faults) {
   const d = tmp('sup'); const plan = E.a8Plan({ M: 3000, N: 2, S: 3, B: 32 });
@@ -112,13 +115,15 @@ async function session(faults) {
     seams: E.seams({ spawnPart }) });
   return { r, paths: kids.map((c) => MARKED().childProofPath(c)) };
 }
-test('R11 supervisor: a complete session reads every part proof (kept) and leaves none of its parts\' proof dirs', { skip: MARKED() === null ? 'needs the preloaded parent (npm test)' : false }, async () => {
+test('R11 supervisor: a complete session reads every part proof (kept) and leaves none of its parts\' proof dirs', async () => {
+  assertPreload();
   const { r, paths } = await session({});
   assert.equal(r.status, 'complete', JSON.stringify(r));
   assert.ok(paths.length >= 2 && paths.every((p) => typeof p === 'string' && OWNER_RE(process.pid).test(p.split('/').at(-2))), JSON.stringify(paths));
   assert.deepEqual(paths.filter((p) => existsSync(dirname(p))), [], 'every part proof dir released after its proof check');
 });
-test('R11 supervisor: a HOLD session (integrity void) also releases every part proof dir', { skip: MARKED() === null ? 'needs the preloaded parent (npm test)' : false }, async () => {
+test('R11 supervisor: a HOLD session (integrity void) also releases every part proof dir', async () => {
+  assertPreload();
   const { r, paths } = await session({ 1: 't-digest' });
   assert.equal(r.status, 'hold', JSON.stringify(r));
   assert.ok(paths.length >= 1 && paths.every((p) => typeof p === 'string' && OWNER_RE(process.pid).test(p.split('/').at(-2))), JSON.stringify(paths));
@@ -143,8 +148,8 @@ L.runStreamCore(plan, s, { spawnPart, runDir: mkdtempSync(join(tmpdir(), 'thr-')
   assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)), { msg: 'R11-READER-THROWS', there: true, gone: true }, r.stderr);
   assert.deepEqual(proofDirsIn(T), [], 'nothing left (the parent was SIGKILLed: no at-exit fallback)');
 });
-const realOk = MARKED() === null ? 'needs the preloaded parent (npm test)' : false;
-test('R11 reader throws: a25-2-launcher-shape releases the kept proof dir when it throws after its proof check', { skip: realOk }, async () => {
+test('R11 reader throws: a25-2-launcher-shape releases the kept proof dir when it throws after its proof check', async () => {
+  assertPreload();
   let during = null;
   const audit = { set proof_views(v) { during = ownDirs().map((n) => [n, readdirSync(join(tmpdir(), n))]); throw new Error('R11-SHAPE-THROWS'); } };
   await assert.rejects(launcherShape(ROOT, process.env, audit), /R11-SHAPE-THROWS/);
@@ -154,7 +159,8 @@ test('R11 reader throws: a25-2-launcher-shape releases the kept proof dir when i
 });
 
 // ---------------- N-PV-1 independent read (CoS 11:08) ----------------
-test('R11 N-PV-1: launcherShape compares childProof with the bare read of the real kept file, then releases it', { skip: realOk }, async () => {
+test('R11 N-PV-1: launcherShape compares childProof with the bare read of the real kept file, then releases it', async () => {
+  assertPreload();
   let seen = null;
   const audit = { set proof_views(v) {
     const ds = ownDirs();
