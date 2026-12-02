@@ -13,7 +13,7 @@ export const WEIGHTS = Object.freeze([1, 3, 6]); export const T = 10;
 export const N_PICKS = 1e9; // R-DF-1 (a)
 const W = WEIGHTS.map(BigInt);
 export const U = 6; // Q-W4-2
-export const B_DUP = 30; // block size: the smallest b with lambda = C(b,2) sum q^2 >= 4 (wave-1 rule CPO-R114 (1)); see Q-W4-5
+export const B_DUP = 60; // block size, CoS 04:12 Q-W4-5: b = 60 (MDD80 1.33e-3 vs 1.50e-3 at b = 30, the lambda >= 4 floor; same 1e9 picks)
 export const T_OVL = 6;
 export const ENTRIES = Object.freeze([
   Object.freeze({ id: 'weightedPick/coupon-collector/weights-1-3-6', kind: 'coupon', M: Math.ceil(N_PICKS / 3), M_cal: 1e7 }),
