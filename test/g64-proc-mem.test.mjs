@@ -44,7 +44,8 @@ test('G-64: the launcher holds no secret, sends nothing on stdin, and checks rea
   try {
     const mark = join(d, 'ran');
     const f = join(d, 'runner.mjs'); writeFileSync(f, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(mark)}, '1');\n`);
-    assert.throws(() => runCounted(f, [], { cwd: d }), /harness NOT-READY/);
+    process.env.OPEN_RNG_FORCE_NOT_READY = '1'; // the real tree is READY (round 14): reach the refusal through the refuse-only seam
+    try { assert.throws(() => runCounted(f, [], { cwd: d }), /harness NOT-READY/); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
     assert.equal(existsSync(mark), false, 'nothing was spawned while NOT-READY');
   } finally { rmSync(d, { recursive: true, force: true }); }
 });

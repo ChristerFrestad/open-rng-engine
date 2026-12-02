@@ -5,7 +5,7 @@ Checked by `check:ph0` through the `tools/ci/b8-dependencies.mjs` step (package.
 
 | Frozen rule | Item | File | State |
 |---|---|---|---|
-| 8 | df fixed for every `df: null` K entry (HoQ ruling: all 76) | `df-table.mjs` (table digest `1ed710bfb77b8e2a6736407386e60b70401398e88603b97b172d8df1d3817e63`) | 9 fixed, 67 OPEN; harness NOT-READY (below) |
+| 8 | df fixed for every `df: null` K entry (HoQ ruling: all 76) | `df-table.mjs` (table digest `6ffdca98076d7f045346db36f646862c11ef80eab8dd8712ad931cfe71a0d4fe`) | 76 of 76 fixed (9 ruled, wave 1: 26, wave 2: 26, wave 3: 12, wave 4: 3), 0 open; rule 8 df READY (below) |
 | 15, 17(ii) | STS 2.1.2 answer file | `sts-answers.txt` (sha256 `f71ec11d82f83311666af9dc05707227b736f69d1ab768a5448c0ffcfb666383`) | pinned |
 | 15, 17(ii) | TestU01 1.2.3 driver | `tu01-driver.c` (sha256 `5fa75bdd52a49c6fb812f511d97f40f7f0367c230f6a88408ad5ec07dc997c88`) | pinned |
 | 15, 17(ii) | archives `sts-2_1_2.zip`, `TestU01-1.2.3.zip` | `pins.mjs`, cross-checked against the frozen text and `tool-pins-v1.1.json` | pinned; re-fetched 2026-11-18 22:55 CET, sha256 unchanged |
@@ -41,7 +41,7 @@ Frozen rule 8: "The df of 72 entries are marked `unspecified` or `proposed` in t
 Two separate checks:
 
 1. Integrity (`checkDfTable`, part of `runChecks`, fails check:ph0): table digest, every table id is a df-null K entry, adjacency cells 2652 and df = cells − 1, binned `proposed_cells` 1000 and df = `proposed_df` = bins − 1, support r matches the K list, bins cover [0, r) with no empty bin, expected ≥ 5.
-2. Readiness (`dfReadiness` / `evidence-entry.mjs`): every df-null K entry has a df after the table is applied. check:ph0 prints `harness readiness: NOT-READY (...)` and does not fail. `assertEvidenceRunReady()` throws while anything is open; every evidence-run start must call it first. No evidence-run entry point exists in this repo yet.
+2. Readiness (`dfReadiness` / `evidence-entry.mjs`): every df-null K entry has a df after the table is applied. check:ph0 prints `harness readiness: READY (rule 8 df fixed 76 of 76 ...)` and does not fail; with all 76 df fixed (round 14, wave 3 and 4 filled from WAVE3-R12-RESULTS.json 1dc1cbb0 and WAVE4-R12-RESULTS.json f3002d22) rule 8 no longer blocks the evidence-run entry, the other entry guards (preload, grant, key, supervisor, run authority) still apply. `assertEvidenceRunReady()` throws while anything is open; every evidence-run start must call it first. The refusal paths are exercised through the refuse-only seam `OPEN_RNG_FORCE_NOT_READY=1` (it can only refuse; no value opens a NOT-READY tree) and through a K list with one more df-null entry.
 
 ## Evidence-gate preconditions EG-1, EG-2, EG-3 (HoQ addendum 1 4195afbc; HoQ b15a2ff5 report)
 

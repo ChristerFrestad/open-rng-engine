@@ -986,7 +986,7 @@ if (process.argv[1] && here === process.argv[1]) {
       // Readiness is reported, never a PH0 failure; it blocks only the evidence-run entry (evidence-entry.mjs).
       const { harnessReadiness } = await import('../../verification/harness/evidence-entry.mjs');
       const rd = harnessReadiness(ownRoot);
-      console.log(`harness readiness: ${rd.ready ? 'READY' : 'NOT-READY'} (rule 8 df fixed ${rd.df.fixed} of ${rd.df.dfNull} df-null entries, ${rd.df.open.length} open; evidence-run entry blocked while open)`);
+      console.log(`harness readiness: ${rd.ready ? 'READY' : 'NOT-READY'} (rule 8 df fixed ${rd.df.fixed} of ${rd.df.dfNull} df-null entries, ${rd.df.open.length} open; ${rd.ready ? 'rule 8 df no longer blocks the evidence-run entry; the other entry guards still apply' : 'evidence-run entry blocked while open'})`);
     }
   }
 }

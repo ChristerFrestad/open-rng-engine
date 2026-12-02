@@ -322,7 +322,8 @@ test('runStreamPlan checks readiness before anything else (NOT-READY: nothing sp
   const d = tmp('nr');
   try {
     const plan = P.buildPlan({ runId: 'nr', M: { 'shuffle/adjacency-mod4/n-52': 2 }, N: 1, counted: true });
-    await assert.rejects(L.runStreamPlan(plan, { runDir: join(d, 'run') }), /harness NOT-READY/);
+    process.env.OPEN_RNG_FORCE_NOT_READY = '1'; // the real tree is READY (round 14): reach the refusal through the refuse-only seam
+    try { await assert.rejects(L.runStreamPlan(plan, { runDir: join(d, 'run') }), /harness NOT-READY/); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
     assert.equal(existsSync(join(d, 'run')), false);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });

@@ -110,6 +110,10 @@ test('run CLI: stop and lift write ctl requests the supervisor accepts; bad requ
 test('run CLI: status is keyless; start/resume fail closed before any key draw while NOT-READY or without the preload', async () => {
   const d = mkdtempSync(join(SCR, 'c-')); await run(d);
   assert.equal(status({ runDir: join(d, 'run') }).complete, true);
-  await assert.rejects(() => startOrResume({ cmd: 'resume', runDir: '/x' }), /NOT-READY|preload|grant/);
+  // the real tree is READY (round 14): the readiness refusal is reached through the refuse-only seam; unforced, the same call
+  // still fails closed (no run file at /x) before any key is drawn
+  process.env.OPEN_RNG_FORCE_NOT_READY = '1';
+  try { await assert.rejects(() => startOrResume({ cmd: 'resume', runDir: '/x' }), /NOT-READY|preload|grant/); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
+  await assert.rejects(() => startOrResume({ cmd: 'resume', runDir: '/x' }), /ENOENT|NOT-READY|preload|grant/);
   assert.throws(() => parseArgs(['start', '--run-dir', '/r', '--plan', '/p']), /mirror-dir/);
 });

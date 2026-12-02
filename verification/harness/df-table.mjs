@@ -99,6 +99,41 @@ export const WAVE2_DF = Object.freeze({
   'weightedPick/serial-correlation/weights-1-3-6': Object.freeze({ df: 8, M: 500000000 }),
 });
 
+// Wave 3 (12 entries: overlaps x 12; CoS accepted the wave-3 design, df-design-v3-wave3). df = k − k1 = d^t − d^(t−1) of
+// layout(e) in verification/statistic/wave3-statistic.mjs (sha256 a27690a7…, unchanged since the calibrated 61d02ab). It
+// depends on the entry only, never on n (L-R5-1 lesson); the evidence count is n = EVIDENCE_N = 10^9 outcomes (R-DF-1 (a)).
+// Source: the controller's R12 calibration of these 12 entries, rng-work/a25-8-build-notes/WAVE3-R12-RESULTS.json (sha256
+// 1dc1cbb0…, 12/12 PASS, 12278 core-s = 3.41 core-h of cap 10, run-dir /workspace/rng-backup/calibration-run-w3-r12, release
+// WAVE3-CAL-RELEASE.txt 536ec4f4… at 61d02ab), accepted by CONTROL-RESULT-12 (3ef65a3d…), re-verified in CONTROL-RESULT-13
+// (33f64156…, PASS-WITH-FINDINGS), and filled by DECISIONS 16:27. M_cal is the calibration count (informational).
+export const WAVE3_DF = Object.freeze({
+  'randomInt/overlaps/min-0-max-2': Object.freeze({ df: 32768, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-1-max-7': Object.freeze({ df: 39366, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-1-max-38': Object.freeze({ df: 49284, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-1-max-53': Object.freeze({ df: 26364, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-0-max-100': Object.freeze({ df: 62500, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-0-max-2147483649': Object.freeze({ df: 39366, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-0-max-4294967296': Object.freeze({ df: 65280, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-0-max-38': Object.freeze({ df: 6498, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-0-max-54': Object.freeze({ df: 39366, M: 1000000000, M_cal: 10000000 }),
+  'randomInt/overlaps/min-0-max-4294967297': Object.freeze({ df: 410240, M: 1000000000, M_cal: 41088100 }),
+  'randomInt/overlaps/min-0-max-281474976710656': Object.freeze({ df: 65280, M: 1000000000, M_cal: 10000000 }),
+  'shuffle/overlaps/lehmer-52': Object.freeze({ df: 2162, M: 1000000000, M_cal: 10000000 }),
+});
+
+// Wave 4 (3 entries: weightedPick coupon-collector, duplicates, overlaps; CoS accepted df-design-v3-wave4). df = (cells of the
+// pinned layout lumpExact(lawExact(e), M_cal)) − 1 = S.df(e) in verification/statistic/wave4-statistic.mjs (sha256 6882de0d…,
+// unchanged since the calibrated 61d02ab); the layout is fixed at M_cal and reused at the evidence M (layoutAt refuses M < M_cal),
+// so df(calibration) = df(evidence) by construction. M is the evidence block count (N_PICKS = 10^9 picks).
+// Source: rng-work/a25-8-build-notes/WAVE4-R12-RESULTS.json (sha256 f3002d22…, 3/3 PASS, 18631 core-s = 5.18 core-h of cap 10,
+// run-dir /workspace/rng-backup/calibration-run-w4-r12, release WAVE4-CAL-RELEASE.txt 714148ed… at 61d02ab), CONTROL-RESULT-12 /
+// CONTROL-RESULT-13 as for wave 3, DECISIONS 16:27.
+export const WAVE4_DF = Object.freeze({
+  'weightedPick/coupon-collector/weights-1-3-6': Object.freeze({ df: 114, M: 333333334, M_cal: 10000000 }),
+  'weightedPick/duplicates/weights-1-3-6': Object.freeze({ df: 24, M: 2777778, M_cal: 1000000 }),
+  'weightedPick/overlaps/weights-1-3-6': Object.freeze({ df: 728, M: 166666667, M_cal: 10000000 }),
+});
+
 // The df table. Keys must be df-null ids of k-tests-v1.1; values are integers.
 export const DF_TABLE = Object.freeze({
   'shuffle/adjacency/n-52-i-0': ADJACENCY_DF,
@@ -112,6 +147,8 @@ export const DF_TABLE = Object.freeze({
   'shuffle/chi2/lehmer-52': BINNED_DF,
   ...Object.fromEntries(Object.entries(WAVE1_DF).map(([id, v]) => [id, v.df])),
   ...Object.fromEntries(Object.entries(WAVE2_DF).map(([id, v]) => [id, v.df])),
+  ...Object.fromEntries(Object.entries(WAVE3_DF).map(([id, v]) => [id, v.df])),
+  ...Object.fromEntries(Object.entries(WAVE4_DF).map(([id, v]) => [id, v.df])),
 });
 
 // Binned entries: r = the size of the outcome support (randomInt span, or 52! Lehmer ranks).
@@ -127,7 +164,7 @@ export const BINNED_SUPPORT = Object.freeze({
 export function dfTableCanonical(table = DF_TABLE) {
   return JSON.stringify(Object.keys(table).sort().map((k) => [k, table[k]]));
 }
-export const DF_TABLE_SHA256 = '640ff87b1471c135c8cb79157b8baf8f73f8740d3f5edba8653b9fc12baa71ad';
+export const DF_TABLE_SHA256 = '6ffdca98076d7f045346db36f646862c11ef80eab8dd8712ad931cfe71a0d4fe';
 export function sha256(s) {
   return createHash('sha256').update(s).digest('hex');
 }
