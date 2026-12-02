@@ -14,6 +14,7 @@ const BS = 'tools/ci/entropy-backstop.mjs', SL = 'verification/harness/stream-la
 const W = 'test/r-g64-a25-2-wiring.test.mjs', ST = 'test/r-g64-stream.test.mjs';
 const BARE = 'test/r-g64-a25-bare.mjs', LD = 'tools/ci/a25-lockdown.mjs';
 const SEC = 'test/r-g64-a25-2-sec.test.mjs', LDT = 'test/a25-lockdown.test.mjs';
+const R11 = 'test/r11-proof-dirs.test.mjs';
 // killOn: the kill counts only if the test output shows that exact assertion failing (HoQ 22:22: "killed on its exit code").
 const onCode = (c) => new RegExp(`expected: ${c}\\b`);
 export const MUTANTS = Object.freeze([
@@ -78,6 +79,13 @@ export const MUTANTS = Object.freeze([
   { id: 'M88', what: 'HoQ int-v8 r8 A9(d): A9 widens to a 4th value (the src/index.ts sha in H.loaded)', file: ST, from: "(p === A9_ENTROPY ? [p, gold.H.loaded", to: "(p === A9_ENTROPY || p === 'src/index.ts' ? [p, gold.H.loaded", test: [ST, 'A9 \\(int-v8 r8\\)'], killOn: /A9 closed: src\/index\.ts sha is never substituted/ },
   { id: 'M89', what: 'HoQ int-v8 r8 A9(d): A9 drops the recompute and pin equality (any 64-hex accepted)', file: ST, from: "  assert.equal(v, recomputed, `A9(b) ${label} equals the independent recompute`);\n  assert.equal(v, pin, `A9(c) ${label} equals the pinned r8 literal`);\n", to: '', test: [ST, 'A9 \\(int-v8 r8\\)'], killOn: /A9 tampered 64-hex value refused/ },
   { id: 'M80', what: 'CTO A8 (4b): the raw frame split reads the length big-endian', file: 'tools/ci/a25-2-launcher-shape.mjs', from: 'len = raw.readUInt32LE(o + 1)', to: 'len = raw.readUInt32BE(o + 1)', test: [ST, 'CTO \\(1\\) on helper'], killOn: /FRAME-SPLIT/ },
+  // R11 proof-dir lifecycle (CoS 11:08 / 11:13 / 11:23). M90: N-PV-1's bare view becomes a snapshot of the preloaded
+  // view (option (b), rejected): the independent-read unit test must refuse it. M91: kept proofs are removed at the child's
+  // exit anyway (the keep is ignored): a real-helper / launcher-shape / supervisor read finds no proof. M92: a keep call
+  // outside the three readers: the static keep-list must turn red.
+  { id: 'M90', what: 'R11 (CoS 11:08): PROOF-VIEWS-EQUAL compares childProof with a snapshot of itself, not the bare read of the real file', file: 'tools/ci/a25-2-launcher-shape.mjs', from: "  const bare = exact(readFileSync(path, 'utf8'), 'proof');", to: '  const bare = JSON.parse(JSON.stringify(pr)); // snapshot', test: [ST, 'N-PV-1: PROOF-VIEWS-EQUAL binds'], killOn: /PV-PATH mismatch refused/ },
+  { id: 'M91', what: 'R11 (CoS 11:08): a kept async proof dir is removed at the child exit anyway (keep ignored)', file: BS, from: '          if (!keptProofs.has(child)) removeProofDir(proof);', to: '          removeProofDir(proof);', test: [R11, 'R11 N-PV-1'], killOn: /no valid hook-recorded proof/, modes: { preloaded: /no valid hook-recorded proof/ } },
+  { id: 'M92', what: 'R11 (CoS 11:23): a keep call outside the three proof readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Plant = (c) => globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')]?.evidence?.keepChildProof(c);\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names keepChildProof/ },
   { id: 'M77', what: 'AI Eng note 1: the lockdown test re-types a stale backstop marker key instead of reading it', file: LDT, from: '  return m[0][1];\n})();', to: "  return 'open-rng-engine/entropy-backstop/v0';\n})();", test: [LDT, 'marker key'], killOn: /MARK-KEY/ },
 ]);
 
