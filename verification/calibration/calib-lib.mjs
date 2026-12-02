@@ -144,12 +144,21 @@ export function walRead(f) {
     return JSON.parse(j);
   });
   if (!recs.length || recs[0].kind !== 'header') throw new Error(`${f}: no header line (refusing)`);
+  const { R, CH } = recs[0];
+  if (!Number.isSafeInteger(R) || R < 1 || !Number.isSafeInteger(CH) || CH < 1) throw new Error(`${f}: header R/CH not positive integers (refusing)`);
   const chunks = recs.slice(1); const seen = new Set();
   for (const c of chunks) {
     if (c.kind !== 'chunk' || !Number.isSafeInteger(c.r0) || !Number.isSafeInteger(c.r1) || !(c.r1 > c.r0) || !Array.isArray(c.out) || c.out.length !== c.r1 - c.r0) throw new Error(`${f}: malformed chunk (refusing)`);
+    chunkShape(c, R, CH, f);
     for (const x of c.out) { if (seen.has(x.rep) || x.rep < c.r0 || x.rep >= c.r1) throw new Error(`${f}: rep ${x.rep} duplicated or outside its chunk (refusing)`); seen.add(x.rep); }
   }
   return { header: recs[0], chunks, tornBytes: Buffer.byteLength(torn, 'utf8'), size: Buffer.byteLength(t, 'utf8') };
+}
+// L-R9-3 (CONTROL-RESULT-9 7ac58c41): a chunk must be one of the run shape's fixed chunks: 0 <= r0, r0 % CH == 0,
+// r1 == min(R, r0 + CH) (so r1 <= R). The line sha is unkeyed (integrity only), so a verified line outside the shape
+// (e.g. r0 = 75, r1 = 76 under R = 75) is refused, never counted.
+export function chunkShape(c, R, CH, f = 'WAL') {
+  if (!(c.r0 >= 0) || c.r0 % CH !== 0 || c.r1 > R || c.r1 !== Math.min(R, c.r0 + CH)) throw new Error(`${f}: chunk ${c.r0}..${c.r1} is not a chunk of R = ${R}, CH = ${CH} (refusing)`);
 }
 function appendSync(f, text) { const fd = openSync(f, 'a'); try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); } }
 // Opens the WAL for an entry with this header: a matching WAL is resumed (a torn tail cut back), another one is set
@@ -162,10 +171,24 @@ export function walOpen(f, header) {
   if (w && w.tornBytes) { cut = w.tornBytes; truncateSync(f, w.size - w.tornBytes); }
   if (!w) appendSync(f, walLine({ kind: 'header', ...header }));
   const done = new Map(); for (const c of w?.chunks ?? []) for (const x of c.out) done.set(x.rep, x);
-  return { done, stale, cut, append: ({ r0, r1, out }) => { appendSync(f, walLine({ kind: 'chunk', r0, r1, out })); for (const x of out) done.set(x.rep, x); } };
+  return { done, stale, cut, append: ({ r0, r1, out }) => { chunkShape({ r0, r1 }, header.R, header.CH, f); appendSync(f, walLine({ kind: 'chunk', r0, r1, out })); for (const x of out) done.set(x.rep, x); } };
 }
 // The chunks still to run for reps 0..R-1 (fixed boundaries r0 = 0, CH, 2 CH, ...; a chunk is skipped when all its reps are in).
 export function pendingChunks(R, done, CH = CHUNK) { const t = []; for (let r = 0; r < R; r += CH) { const r1 = Math.min(R, r + CH); let all = true; for (let k = r; k < r1; k++) if (!done.has(k)) { all = false; break; } if (!all) t.push({ r0: r, r1 }); } return t; }
+
+// L-R9-3: the row is built only from exactly reps 0..R-1, each once.
+export function assertReps(reps, R, what = 'entry') {
+  if (reps.length !== R || reps.some((x, i) => x.rep !== i)) throw new Error(`${what}: reps are not exactly 0..${R - 1} (${reps.length} reps; refusing)`);
+}
+// L-R9-3: entry-NN.json carries the sha256 of its body ({ digests, row }); a checkpoint that does not verify refuses
+// (operator review), it is never reused or silently recomputed over. Integrity only (unkeyed), like the WAL lines.
+export function writeCheckpoint(cp, body) { const j = JSON.stringify(body); atomicWrite(cp, JSON.stringify({ ...body, sha256: sha256(j) }) + '\n'); }
+export function readCheckpoint(cp) {
+  let o; try { o = JSON.parse(readFileSync(cp, 'utf8')); } catch { throw new Error(`${cp}: checkpoint is not JSON (refusing; operator review)`); }
+  const { sha256: s, ...body } = o ?? {};
+  if (typeof s !== 'string' || Object.keys(body).join() !== 'digests,row' || sha256(JSON.stringify(body)) !== s) throw new Error(`${cp}: checkpoint sha256 does not verify (refusing; operator review)`);
+  return body;
+}
 
 // ---------------- the run loop (shared; the wave supplies exec and the row) ----------------
 // exec(task) -> Promise<{ out: [{ rep, p, outcomes, ... }], cpu_s }> runs reps r0..r1-1 of one entry (a worker pool in a
@@ -179,7 +202,7 @@ export async function runEntries({ entries, idx, R, mFor, runDir, digests, exec,
     const e = entries[ei]; const M = mFor(e); const nn = String(ei).padStart(2, '0');
     const cp = join(runDir, `entry-${nn}.json`);
     if (existsSync(cp)) {
-      const prev = JSON.parse(readFileSync(cp, 'utf8'));
+      const prev = readCheckpoint(cp);
       if (JSON.stringify(prev.digests) === JSON.stringify(digests) && prev.row.M_cal === M && prev.row.reps === R) { rows.push(prev.row); log(`entry ${ei} ${e.id}: reused ${prev.row.verdict}`); continue; }
       log(`entry ${ei} ${e.id}: stale checkpoint (digests, M_cal or reps differ), recomputing`);
     }
@@ -193,8 +216,9 @@ export async function runEntries({ entries, idx, R, mFor, runDir, digests, exec,
     await Promise.all(Array.from({ length: Math.max(1, parallel) }, lane));
     if (wal.done.size < R) { log(`entry ${ei} ${e.id}: INCOMPLETE (${wal.done.size}/${R} reps, budget) - kept in the WAL, not checkpointed`); break; }
     const reps = [...wal.done.values()].sort((a, b) => a.rep - b.rep);
+    assertReps(reps, R, `entry ${ei} ${e.id}`);
     const row = rowOf(e, M, reps);
-    atomicWrite(cp, JSON.stringify({ digests, row }) + '\n');
+    writeCheckpoint(cp, { digests, row });
     rows.push(row);
     log(`entry ${ei} ${e.id}: done in ${Math.round((Date.now() - te) / 1000)} s (cpu total ${Math.round(meter.total)} s): ${row.verdict}`);
   }

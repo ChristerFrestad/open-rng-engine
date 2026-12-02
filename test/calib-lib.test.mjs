@@ -41,8 +41,44 @@ test('WAL: a torn last line is cut back; a complete line that does not verify re
   const f2 = join(d2, 'entry-00.wal'); const ls = readFileSync(f2, 'utf8').split('\n'); ls[1] = ls[1].replace('"r0":0', '"r0":1'); writeFileSync(f2, ls.join('\n'));
   await assert.rejects(harness(d2).go(), /line 2 does not verify/);
   assert.throws(() => L.walRead(join(dir('none'), 'x.wal')) ?? (() => { throw new Error('null'); })(), /null/);
-  const d3 = dir('dup'); const w = L.walOpen(join(d3, 'e.wal'), { entry: 'x' }); w.append({ r0: 0, r1: 1, out: [{ rep: 0, p: 0.5, outcomes: 1 }] }); w.append({ r0: 0, r1: 1, out: [{ rep: 0, p: 0.5, outcomes: 1 }] });
+  const d3 = dir('dup'); const w = L.walOpen(join(d3, 'e.wal'), { entry: 'x', R: 2, CH: 1 }); w.append({ r0: 0, r1: 1, out: [{ rep: 0, p: 0.5, outcomes: 1 }] }); w.append({ r0: 0, r1: 1, out: [{ rep: 0, p: 0.5, outcomes: 1 }] });
   assert.throws(() => L.walRead(join(d3, 'e.wal')), /duplicated/);
+});
+// L-R9-3 (CONTROL-RESULT-9 7ac58c41): sha-valid lines outside the run shape, the exact-reps assert, the checkpoint sha.
+const shaLine = (o) => { const j = JSON.stringify(o); return `${j}\t${L.sha256(j)}\n`; };
+test('L-R9-3: a sha-valid WAL chunk with r1 > R, or not aligned to CH, or short, refuses (never counted)', async () => {
+  const forged = [[{ r0: 10, r1: 11 }, 'past R'], [{ r0: 9, r1: 11 }, 'r1 > R'], [{ r0: 1, r1: 4 }, 'misaligned'], [{ r0: 3, r1: 5 }, 'short']];
+  for (const [c, why] of forged) {
+    const d = dir('shape'); await assert.rejects(harness(d, { failAt: 2 }).go(), /simulated kill/);
+    const f = join(d, 'entry-00.wal');
+    const out = []; for (let r = c.r0; r < c.r1; r++) out.push(fakeOut(0, r));
+    appendFileSync(f, shaLine({ kind: 'chunk', ...c, out }));
+    assert.throws(() => L.walRead(f), /is not a chunk of R = 10, CH = 3 \(refusing\)/, why);
+    await assert.rejects(harness(d).go(), /is not a chunk of R = 10, CH = 3/, why);
+  }
+  const d = dir('shape-ok'); await assert.rejects(harness(d, { failAt: 2 }).go(), /simulated kill/);
+  const f = join(d, 'entry-00.wal'); const out = []; for (let r = 9; r < 10; r++) out.push(fakeOut(0, r));
+  appendFileSync(f, shaLine({ kind: 'chunk', r0: 9, r1: 10, out })); assert.equal(L.walRead(f).chunks.length, 3, 'the last (short) chunk 9..10 is in the shape');
+  const w = L.walOpen(join(dir('app'), 'e.wal'), { entry: 'x', R: 10, CH: 3 });
+  assert.throws(() => w.append({ r0: 1, r1: 4, out: [0, 1, 2].map((i) => fakeOut(0, i + 1)) }), /not a chunk/);
+  const h = join(dir('hdr'), 'e.wal'); writeFileSync(h, shaLine({ kind: 'header', entry: 'x', R: 0, CH: 3 })); assert.throws(() => L.walRead(h), /header R\/CH/);
+});
+test('L-R9-3: the row is built only from exactly reps 0..R-1', () => {
+  const r = (xs) => xs.map((rep) => ({ rep }));
+  assert.doesNotThrow(() => L.assertReps(r([0, 1, 2]), 3));
+  for (const [xs, why] of [[[0, 1], 'missing'], [[0, 1, 2, 3], 'extra rep R'], [[0, 2, 1], 'unsorted'], [[0, 1, 1], 'duplicate'], [[1, 2, 3], 'shifted']]) assert.throws(() => L.assertReps(r(xs), 3), /not exactly 0\.\.2/, why);
+});
+test('L-R9-3: entry-NN.json is sha-checked: a changed or unsigned checkpoint refuses (not reused, not recomputed over)', async () => {
+  const d = dir('cp'); await harness(d).go();
+  const cp = join(d, 'entry-00.json'); const good = readFileSync(cp, 'utf8'); const o = JSON.parse(good);
+  assert.equal(o.sha256, L.sha256(JSON.stringify({ digests: o.digests, row: o.row })));
+  const h0 = harness(d); await h0.go(); assert.deepEqual(h0.calls, [], 'a verifying checkpoint is reused');
+  for (const [bad, why] of [[JSON.stringify({ ...o, row: { ...o.row, verdict: 'PASS', ks_p: 0.9 } }), 'row changed'], [JSON.stringify({ digests: o.digests, row: o.row }), 'no sha'],
+    [JSON.stringify({ ...o, extra: 1 }), 'extra field'], ['{"digests"', 'not JSON']]) {
+    writeFileSync(cp, bad + '\n'); const h = harness(d);
+    await assert.rejects(h.go(), /checkpoint (sha256 does not verify|is not JSON) \(refusing; operator review\)/, why); assert.deepEqual(h.calls, [], why);
+  }
+  writeFileSync(cp, good); const h2 = harness(d); await h2.go(); assert.deepEqual(h2.calls, []);
 });
 test('WAL: another run shape (digests, M_cal, reps or chunk size) is set aside as .stale-<n>, never mixed in', async () => {
   const d = dir('stale'); await assert.rejects(harness(d, { failAt: 2 }).go(), /simulated kill/);
