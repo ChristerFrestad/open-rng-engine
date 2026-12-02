@@ -57,8 +57,9 @@ E[T] = sum_k k! e_k = 14.318 urns = 85.909 picks.
 **Fixture.** u = 1 (m = 3: all 3^4 sequences) and u = 2 (m = 9: an exact DP over the 2^9 seen-sets) equal the law;
 FGT92's m = 3 example equals sum_k k! e_k.
 **K-intent flag D-W (CPO).** Wave 1 equal-p duplicates counts collisions in blocks of b balls (exact for equal urns,
-the m^(b falling) S(b, b-c) law). For unequal urns that block law has no tractable exact form; the first-duplicate time
-is the same "duplicates" property in the birthday form, with an exact law. CPO to rule with D-1 (still open).
+the m^(b falling) S(b, b-c) law). [CORRECTED 03:20, Quant D-W: the block law for unequal urns DOES have an exact
+form, P(D = j) = b! [x^b y^j] prod_U (1 + y(e^{q_U x} - 1)); the earlier "no tractable exact form" was wrong.] The
+first-duplicate time is the same "duplicates" property in the birthday form. Ruled by CoS 03:20: block collisions (§10).
 
 ## 4. Layouts, M_cal, consumption and cost (wave4-tables.out)
 | Entry | cells (pinned at M_cal) | cells | df | M_cal | min E at M_cal | M (evidence) | min E at M | Option A: cells at M | Option A: M_min | mean outcomes/obs | consumption at M | core-h at M_cal | core-h at M_min |
@@ -93,7 +94,7 @@ the tilt power is set by the bulk, so the change is small, but it is not compute
 ## 7. CPO four-point test
 | Point | Coupon | Duplicates | Overlaps |
 |---|---|---|---|
-| 1 original not exact or not citable | equal-p form does not apply; this is the exact unequal-p law | block collisions not exact for unequal urns | Good's AC needs equiprobable letters |
+| 1 original not exact or not citable | equal-p form does not apply; this is the exact unequal-p law | (as written: block collisions not exact for unequal urns; WRONG, corrected in §3 and §10) | Good's AC needs equiprobable letters |
 | 2 still tests the named property | yes | yes (birthday form; flag D-W) | no: non-overlapping tuples (L-W4-1) |
 | 3 power stated | §6 | §6 | §6 |
 | 4 limitation named | L-W4-2 | D-W, L-W4-3 | L-W4-1 |
@@ -120,3 +121,23 @@ the tilt power is set by the bulk, so the change is small, but it is not compute
 Quant recomputation (laws, layouts at M_cal, the min-E columns, M_min, power) -> CPO (four-point, D-W, L-W4-1) -> HoQ
 ruling (Q-W4-1) -> statistic code with the §2/§3 fixtures -> A6 calibration (§0, §4) -> Quant review -> HoQ close ->
 df-table entries. This note stops before the Quant check.
+
+## 10. CoS rulings 03:20 (on WAVE4-CHECK-RESULT c517b38d) and the statistic code
+verification/statistic/wave4-statistic.mjs, pinned by test/wave4-statistic.test.mjs. No calibration, no df-table entry.
+- **Q-W4-1 accepted:** the layout is fixed at M_cal by the wave-1 §6.1 exact lumping (both tails, E >= 5 at M_cal) and
+  reused at the evidence M; layoutAt refuses M < M_cal. Coupon 115 cells / df 114 (3..116, >= 117), as §4.
+- **Q-W4-2:** u = 6. **Q-W4-3:** overlaps stays the EBC non-overlapping 6-tuple form (729 cells, df 728; L-W4-1 named).
+- **D-W: block collisions** (the wave-1 statistic). The CoS rule: first-duplicate only if its ~7.2e9 picks add at most 2% to
+  the 90-113 h T-K window at W = 8. Measured (CONTROL-REQUEST-8, w4bench/): the engine weightedPick under the entropy
+  backstop preload costs about 47-50 us CPU per pick (2.6 us without the preload), so 6.2e9 extra picks at W = 8 add about
+  10 h (9-12% of the window); even counting only the picks beyond coupon's 3.65e9 it is about 6 h (5-7%). Over 2%.
+  Statistic: blocks of b urns, an urn = u = 6 consecutive picks (3^6 = 729 urns, q_U = prod w / 10^6); C = b - D, D =
+  distinct urns in the block; blocks disjoint, i.i.d. **b = 30**: the smallest b with lambda = C(b,2) sum q_U^2 >= 4 (the
+  wave-1 CPO-R114 (1) rule; sum q^2 = 0.46^6, lambda = 4.12; Q-W4-5). M = ceil(10^9 / 180) = 5,555,556 blocks
+  (1,000,000,080 picks, fixed), M_cal = 10^6 blocks: 13 cells, df 12, min E 27.26 at M_cal and 151.47 at M.
+  Exact law: P(D = j) = b! [x^b y^j] prod_U (1 + y (e^{q_U x} - 1)), as integers over 10^(6b) by the EGF product
+  (binomial convolution; coefficients w_U^n). Fixtures: brute force u = 2, b = 5 (all 9^5 sequences), E[D] = sum_U
+  (1 - (1 - q_U)^b) exactly, u = 1 against direct enumeration.
+- **L-W4-4 (duplicates power, block form):** tilt MDD80 about 1.50e-3 at b = 30 (Quant D-W table) against 8.81e-4 for
+  first-duplicate at 7.2x the picks; b = 60 would give 1.33e-3 (Q-W4-5). The power loss is the price of the fixed 10^9
+  picks and wave-1 consistency.
