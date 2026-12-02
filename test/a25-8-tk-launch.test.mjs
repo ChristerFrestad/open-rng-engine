@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { lstatSync, symlinkSync, realpathSync, rmSync as rm2 } from 'node:fs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -22,6 +23,7 @@ const HEAD = 'a'.repeat(40);
 const cleanGit = (head = HEAD, porcelain = '') => (cmd, args) => ({ status: 0, stdout: args[0] === 'rev-parse' ? `${head}\n` : porcelain, stderr: '' });
 const ph0Ok = () => ({ exit: 0, readiness_line: 'harness readiness: READY (rule 8 df fixed 76 of 76 df-null entries, 0 open; x)', output_sha256: 'f'.repeat(64), tmpdir: '/x' });
 const dirs = (n) => { const d = mkdtempSync(join(SCR, `${n}-`)); return { d, runDir: join(d, 'run-root'), mirrorDir: join(d, 'mirror-root') }; };
+const cloneOk = () => ({ ok: true, why: [] }); // the D22-5 clone state is faked here; the real check is tested below
 const tree = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).sort() : null);
 
 test('canonicalJson sorts keys at every depth and refuses BigInt / non-finite numbers', () => {
@@ -46,11 +48,11 @@ test('dry-run prints the plan and writes NOTHING (api and CLI)', () => {
 test('start refuses (and writes nothing) when: the seam env var is defined (even 0 or empty), the tree is dirty, check:ph0 is not READY, a /tmp path, an existing record', async () => {
   for (const v of ['0', '1', '']) {
     const { d, runDir, mirrorDir } = dirs('env'); const before = tree(d);
-    await assert.rejects(L.start({ runDir, mirrorDir, env: { OPEN_RNG_FORCE_NOT_READY: v }, deps: { spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /OPEN_RNG_FORCE_NOT_READY is defined/, v);
+    await assert.rejects(L.start({ runDir, mirrorDir, env: { OPEN_RNG_FORCE_NOT_READY: v }, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /OPEN_RNG_FORCE_NOT_READY is defined/, v);
     assert.deepEqual(tree(d), before); assert.equal(existsSync(runDir), false);
   }
   { const { d, runDir, mirrorDir } = dirs('dirty'); const before = tree(d);
-    await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { spawnSync: cleanGit(HEAD, ' M src/x.ts\n?? stray.txt\n'), checkPh0: ph0Ok, noSpawn: true } }), /tree is not clean \(2 path/);
+    await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { cloneState: cloneOk, spawnSync: cleanGit(HEAD, ' M src/x.ts\n?? stray.txt\n'), checkPh0: ph0Ok, noSpawn: true } }), /tree is not clean \(2 path/);
     assert.deepEqual(tree(d), before); assert.equal(existsSync(runDir), false); }
   { const { runDir, mirrorDir } = dirs('nm'); // node_modules lines are excepted, as in post-suite-clean
     const s = L.gitState('/x', cleanGit(HEAD, '!! node_modules/\n!! a/node_modules/b\n')); assert.equal(s.clean, true); void runDir; void mirrorDir; }
@@ -58,7 +60,7 @@ test('start refuses (and writes nothing) when: the seam env var is defined (even
     ['exit 1', () => { throw new Error('a25-8-tk-launch: refused: check:ph0 is not green (exit 1)'); }, /check:ph0 is not green/],
   ];
   for (const [n, ph0, re] of bad) { const { d, runDir, mirrorDir } = dirs('ph0'); const before = tree(d);
-    await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { spawnSync: cleanGit(), checkPh0: ph0, noSpawn: true } }), re, n); assert.deepEqual(tree(d), before); assert.equal(existsSync(runDir), false); }
+    await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0, noSpawn: true } }), re, n); assert.deepEqual(tree(d), before); assert.equal(existsSync(runDir), false); }
   // the real checkPh0 judging a fake npm: exit 0 without the READY line, READY with an open df, non-zero exit, a spawn error
   const tb = join(SCR, 'ph0-tmp'); mkdirSync(tb);
   const run = (status, stdout, error) => () => ({ status, stdout, stderr: '', error });
@@ -68,30 +70,30 @@ test('start refuses (and writes nothing) when: the seam env var is defined (even
   assert.throws(() => L.checkPh0(E.ROOT, { tmpBase: tb, run: run(null, '', new Error('ENOENT')) }), /could not run/);
   const g = L.checkPh0(E.ROOT, { tmpBase: tb, run: run(0, 'a\nharness readiness: READY (rule 8 df fixed 76 of 76 df-null entries, 0 open; z)\nb') });
   assert.equal(g.exit, 0); assert.match(g.readiness_line, /^harness readiness: READY/); assert.deepEqual(readdirSync(tb), [], 'the dedicated TMPDIR is removed');
-  { const { runDir, mirrorDir } = dirs('slash'); await assert.rejects(L.start({ runDir: '/tmp/tk-x', mirrorDir, env: {}, deps: { spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /nothing under \/tmp/); void runDir; }
+  { const { runDir, mirrorDir } = dirs('slash'); await assert.rejects(L.start({ runDir: '/tmp/tk-x', mirrorDir, env: {}, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /nothing under \/tmp/); void runDir; }
 });
 
-test('start (fakes): plan file + launch record written BEFORE any key draw; record cites plan sha256 + digest, force_not_ready_env unset, head, ph0; worker detached at cores 0-7, nice 19, ionice idle, SCHED_IDLE, with the preload', async () => {
+test('start (fakes): plan file + launch record written BEFORE any key draw; record cites plan sha256 + digest, force_not_ready_env unset, head, ph0; worker detached at cores 2-7, nice 19, ionice idle, SCHED_IDLE, with the preload', async () => {
   const { runDir, mirrorDir } = dirs('ok'); let spawned = null;
-  const r = await L.start({ runDir, mirrorDir, env: { TMPDIR: '/dedicated' }, deps: { spawnSync: cleanGit(), checkPh0: ph0Ok, bootId: () => 'boot-x', spawn: (c, a, o) => { spawned = { c, a, o }; return { pid: 4242, unref() {} }; } } });
+  const r = await L.start({ runDir, mirrorDir, env: { TMPDIR: '/dedicated' }, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, bootId: () => 'boot-x', spawn: (c, a, o) => { spawned = { c, a, o }; return { pid: 4242, unref() {} }; } } });
   assert.equal(r.worker_pid, 4242);
   const rec = JSON.parse(readFileSync(join(runDir, 'launch-record.json'), 'utf8'));
   const planText = readFileSync(join(runDir, 'tk-plan.json'), 'utf8');
   assert.equal(rec.plan_sha256, sha(planText)); assert.equal(rec.plan_digest, JSON.parse(planText).plan_digest); assert.equal(rec.executions, 255);
   assert.equal(rec.force_not_ready_env, 'unset'); assert.equal(rec.head, HEAD); assert.equal(rec.tree_clean, true); assert.equal(rec.ph0.exit, 0); assert.equal(rec.boot_id, 'boot-x'); assert.equal(rec.run_dir, runDir); assert.equal(rec.mirror_dir, mirrorDir);
-  assert.equal(rec.cpus, '0-7'); assert.equal(rec.w_parts, 8);
+  assert.equal(rec.cpus, '2-7'); assert.equal(rec.w_parts, 8);
   assert.deepEqual(readdirSync(runDir).filter((f) => !['tk-plan.json', 'launch-record.json', 'launcher.log'].includes(f)), [], 'no key, no execution dir, no state before the worker');
-  assert.equal(spawned.c, 'taskset'); assert.deepEqual(spawned.a.slice(0, 11), ['-c', '0-7', 'nice', '-n', '19', 'ionice', '-c', '3', 'chrt', '-i', '0']);
+  assert.equal(spawned.c, 'taskset'); assert.deepEqual(spawned.a.slice(0, 11), ['-c', '2-7', 'nice', '-n', '19', 'ionice', '-c', '3', 'chrt', '-i', '0']);
   assert.ok(spawned.a.includes('--import') && spawned.a.some((x) => x.endsWith('tools/ci/entropy-backstop.mjs'))); assert.equal(spawned.a.at(-5), 'run'); assert.equal(spawned.o.detached, true);
-  await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /already has a launch record/);
+  await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /already has a launch record/);
 });
 
 async function launched(n, extra = {}) {
   const x = dirs(n);
-  await L.start({ runDir: x.runDir, mirrorDir: x.mirrorDir, env: {}, deps: { spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true, bootId: () => 'b1' } });
+  await L.start({ runDir: x.runDir, mirrorDir: x.mirrorDir, env: {}, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true, bootId: () => 'b1' } });
   return { ...x, ...extra };
 }
-const W = (x, deps = {}, env = {}) => L.work({ runDir: x.runDir, env, deps: { spawnSync: cleanGit(), readiness: () => ({ ready: true }), bootId: () => 'b1', ...deps } });
+const W = (x, deps = {}, env = {}) => L.work({ runDir: x.runDir, env, deps: { cloneState: cloneOk, spawnSync: cleanGit(), readiness: () => ({ ready: true }), bootId: () => 'b1', ...deps } });
 
 test('run/resume refuses: seam env defined, HEAD != launch record, dirty tree, not READY, plan differs from tk-plan.json, a live launcher', async () => {
   const x = await launched('refuse'); const noRun = { runTk: async () => { throw new Error('must not run'); }, startOrResume: async () => { throw new Error('must not start'); } };
@@ -193,31 +195,31 @@ test('real runTk + fake executions on the real plan: the replay after a crash as
   assert.equal(new Set(b.seq).size, 255, 'extra rounds reuse the same plans (distinct run-dirs by ordinal)');
 });
 
-test('watchdog (keyless, no preload): no-run / done / alive / same boot / reboot -> resume command with the preload, 0-7, nice 19, ionice idle, SCHED_IDLE; one automatic resume per boot', async () => {
+test('watchdog (keyless, no preload): no-run / done / alive / same boot / reboot -> resume command with the preload, 2-7, nice 19, ionice idle, SCHED_IDLE; one automatic resume per boot', async () => {
   const x = await launched('wd'); const spawned = [];
   const seams = (boot, alive = false) => ({ readBootId: () => boot, readBtime: () => Math.floor(Date.now() / 1000) - 60, pidAlive: () => alive, spawnDetached: (a) => spawned.push(a) });
-  assert.equal(L.tkWake({ runDir: join(x.d, 'none'), cpus: '0-7', seams: seams('b2') }).why, 'no-run');
-  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b2') }).why, 'no-run', 'a record without a state file is not a running run');
+  assert.equal(L.tkWake({ runDir: join(x.d, 'none'), cpus: '2-7', seams: seams('b2') }).why, 'no-run');
+  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b2') }).why, 'no-state', 'a record without a state file: the worker never started');
   const cli = fakeCli(); await W(x, { startOrResume: cli.fn, runTk: async ({ runExecution }) => { await runExecution({ run_id: 'r0', plan_digest: 'd0' }); throw new Error('simulated death'); } }).catch(() => {});
   const stPath = join(x.runDir, 'tk-state.json'); const st = JSON.parse(readFileSync(stPath, 'utf8')); assert.equal(st.status, 'hold');
   writeFileSync(stPath, JSON.stringify({ ...st, status: 'running', updated_ms: Date.now() }));
-  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b1') }).why, 'same-boot');
+  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b1') }).why, 'same-boot');
   writeFileSync(join(x.runDir, 'TK-LOCK'), JSON.stringify({ pid: 99, boot_id: 'b2' }));
-  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b2', true) }).why, 'supervisor-alive');
-  const dry = L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b2'), dryRun: true }); assert.equal(dry.act, true); assert.equal(spawned.length, 0); assert.equal(existsSync(join(x.runDir, 'watchdog-resumes.json')), false);
-  const go = L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b2') }); assert.equal(go.act, true); assert.equal(spawned.length, 1);
-  const a = spawned[0]; assert.deepEqual(a.slice(0, 11), ['taskset', '-c', '0-7', 'nice', '-n', '19', 'ionice', '-c', '3', 'chrt', '-i']);
+  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b2', true) }).why, 'supervisor-alive');
+  const dry = L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b2'), dryRun: true }); assert.equal(dry.act, true); assert.equal(spawned.length, 0); assert.equal(existsSync(join(x.runDir, 'watchdog-resumes.json')), false);
+  const go = L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b2') }); assert.equal(go.act, true); assert.equal(spawned.length, 1);
+  const a = spawned[0]; assert.deepEqual(a.slice(0, 11), ['taskset', '-c', '2-7', 'nice', '-n', '19', 'ionice', '-c', '3', 'chrt', '-i']);
   assert.ok(a.includes('--import') && a.some((s) => s.endsWith('tools/ci/entropy-backstop.mjs'))); assert.deepEqual(a.slice(-3), ['resume', '--run-dir', x.runDir]); assert.ok(a.some((s) => s.endsWith('verification/ops/a25-8-tk-launch.mjs')));
-  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b2') }).why, 'already-resumed-this-boot'); assert.equal(spawned.length, 1);
-  writeFileSync(stPath, JSON.stringify({ ...st, status: 'done' })); assert.equal(L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b3') }).why, 'tk-done');
-  assert.throws(() => resumeCommand({ node: 'n', cli: 'c', runDir: '/r', cpus: '0-7;x' }), /bad --cpus/);
+  assert.equal(L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b2') }).why, 'already-resumed-this-boot'); assert.equal(spawned.length, 1);
+  writeFileSync(stPath, JSON.stringify({ ...st, status: 'done' })); assert.equal(L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams('b3') }).why, 'tk-done');
+  assert.throws(() => resumeCommand({ node: 'n', cli: 'c', runDir: '/r', cpus: '2-7;x' }), /bad --cpus/);
 });
 
 test('the watchdog commands run WITHOUT the backstop preload (they only decide and spawn; the spawned command carries the preload)', () => {
   const { d, runDir } = dirs('wdcli'); mkdirSync(runDir);
-  for (const argv of [['verification/ops/a25-8-tk-launch.mjs', 'watchdog', '--run-dir', runDir, '--cpus', '0-7', '--dry-run'], ['verification/ops/a25-8-resume-watchdog.mjs', '--run-dir', runDir, '--cpus', '0-7', '--dry-run']]) {
+  for (const argv of [['verification/ops/a25-8-tk-launch.mjs', 'watchdog', '--run-dir', runDir, '--cpus', '2-7', '--dry-run'], ['verification/ops/a25-8-resume-watchdog.mjs', '--run-dir', runDir, '--cpus', '2-7', '--dry-run']]) {
     const c = spawnSync(process.execPath, argv, { cwd: E.ROOT, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
-    assert.equal(c.status, 0, c.stderr); assert.equal(JSON.parse(c.stdout).act, false);
+    assert.equal(c.status, 0, c.stderr); assert.equal(JSON.parse(c.stdout.split('\n')[0]).act, false);
   }
   assert.deepEqual(tree(d), ['run-root'], 'dry watchdog writes nothing'); void d;
 });
@@ -240,4 +242,98 @@ test('every execution plan survives the canonical-JSON round trip unchanged and 
   for (const x of back.executions) { assert.deepEqual(SUP.validateA8Plan(x.plan), [], x.idx); assert.equal(L.canonicalJson(x.plan), L.canonicalJson(JSON.parse(JSON.stringify(m.tk.executions[x.idx].plan)))); assert.equal(x.plan.workers, 8); assert.equal(x.plan.streams[0].parts.length, 8); assert.equal(x.plan.counted, false); assert.equal(x.plan.fault_injection, false); }
   assert.equal(back.plan_digest, m.tk.plan_digest); assert.equal(m.sha256, sha(m.text));
   assert.equal(L.materialize(L.loadKTests()).sha256, m.sha256, 'deterministic: the same plan, byte for byte, on every build');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// CoS 18:55 (3) F-R15-1: start and run/work refuse outside a dedicated pinned evidence clone, before any write or key draw.
+const devHead = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: E.ROOT, encoding: 'utf8' }).stdout.trim();
+
+test('F-R15-1: start and the worker REFUSE in the dev repo (no .git/evidence-clone.json), before ph0, any write or any key draw', async () => {
+  const { d, runDir, mirrorDir } = dirs('devrepo'); const before = tree(d); let ph0Called = false;
+  await assert.rejects(L.start({ runDir, mirrorDir, env: {}, deps: { checkPh0: () => { ph0Called = true; return ph0Ok(); }, noSpawn: true } }), /not a dedicated pinned evidence clone \(D22-5\).*no \.git\/evidence-clone\.json/);
+  assert.equal(ph0Called, false); assert.deepEqual(tree(d), before); assert.equal(existsSync(runDir), false);
+  // the worker: a launch record made with the (faked) clone state, then the real check in the dev repo refuses before the lock / state / keys
+  const x = await launched('devrepo-w'); const cli = fakeCli(); const snap = tree(x.runDir);
+  await assert.rejects(L.work({ runDir: x.runDir, env: {}, deps: { spawnSync: cleanGit(), readiness: () => ({ ready: true }), bootId: () => 'b1', startOrResume: cli.fn, runTk: async () => { throw new Error('must not run'); } } }), /not a dedicated pinned evidence clone/);
+  assert.deepEqual(tree(x.runDir), snap, 'no lock, no state, no session line, no execution dir, no key'); assert.equal(cli.calls.length, 0);
+});
+
+test('F-R15-1: prepare-clone makes a pinned clone with a REAL node_modules directory; start and the worker pass there and draw no key; symlinked node_modules / a dirty or moved clone are refused', async () => {
+  const head = devHead(); const dir = join(SCR, 'evclone');
+  for (const [o, c, dd, re] of [[E.ROOT, head, '/tmp/x-clone', /nothing under \/tmp/], [E.ROOT, 'abc', join(SCR, 'badsha'), /40-hex/], [E.ROOT, head, SCR, /already exists/]]) await assert.rejects(L.prepareClone({ origin: o, commit: c, dir: dd }), re);
+  const r = await L.prepareClone({ origin: E.ROOT, commit: head, dir });
+  assert.equal(r.head, head); assert.equal(r.pinned_state_ok, true);
+  assert.equal(lstatSync(join(dir, 'node_modules')).isDirectory(), true); assert.equal(lstatSync(join(dir, 'node_modules')).isSymbolicLink(), false);
+  assert.ok(existsSync(join(dir, '.git', 'evidence-clone.json')));
+  // start in the prepared clone: real clone check, real git; fake ph0 and no spawn. Then the worker with a spy CLI: never reaches a key draw.
+  const { runDir, mirrorDir } = dirs('inclone');
+  const st = await L.start({ root: dir, runDir, mirrorDir, env: {}, deps: { checkPh0: ph0Ok, noSpawn: true } });
+  assert.equal(st.record.head, head); assert.equal(st.record.cpus, '2-7');
+  const cli = fakeCli();
+  const res = await L.work({ root: dir, runDir, env: {}, deps: { readiness: () => ({ ready: true }), startOrResume: cli.fn, runTk: async () => ({ status: 'COUNT-DONE', H: 0, report: null, count: [] }) } });
+  assert.equal(res.status, 'COUNT-DONE'); assert.equal(cli.calls.length, 0, 'no start/resume, so no key was drawn');
+  assert.deepEqual(readdirSync(runDir).filter((f) => f === 'keys' || f === 'ex'), []);
+  // a symlinked node_modules is refused
+  const target = join(SCR, 'nm-target'); mkdirSync(target); rm2(join(dir, 'node_modules'), { recursive: true }); symlinkSync(target, join(dir, 'node_modules'));
+  await assert.rejects(L.checkClone(dir), /node_modules is not a real directory/);
+  rm2(join(dir, 'node_modules')); mkdirSync(join(dir, 'node_modules'));
+  await L.checkClone(dir);
+  // dirty tree
+  writeFileSync(join(dir, 'stray.txt'), 'x'); await assert.rejects(L.checkClone(dir), /tree not clean/); rm2(join(dir, 'stray.txt'));
+  // the mark pins HEAD: checking out another commit makes it refuse
+  spawnSync('git', ['checkout', '--quiet', '--detach', 'HEAD~1'], { cwd: dir });
+  await assert.rejects(L.checkClone(dir), /HEAD moved since the clone was made/);
+});
+
+// CoS 18:55 (4) F-R15-2: spawn with cwd + log file; the watchdog says why and alerts.
+test('F-R15-2: the watchdog-spawned worker gets cwd = the clone root and stdout/stderr in <run-dir>/launcher.log (a refusal is never silent)', async () => {
+  const logFile = join(SCR, 'spawn.log'); let seen = null;
+  const c = L.spawnLogged(['taskset', '-c', '2-7', 'x'], { cwd: '/some/clone', logFile, spawn: (cmd, a, o) => { seen = { cmd, a, o }; return { unref() {} }; }, now: () => 'T' });
+  void c; assert.equal(seen.o.cwd, '/some/clone'); assert.equal(seen.o.detached, true); assert.equal(seen.o.stdio[0], 'ignore'); assert.equal(typeof seen.o.stdio[1], 'number'); assert.equal(seen.o.stdio[1], seen.o.stdio[2]);
+  assert.equal(readFileSync(logFile, 'utf8'), 'T watchdog-spawn: taskset -c 2-7 x\n');
+  const real = join(SCR, 'spawn2.log');
+  L.spawnLogged([process.execPath, '-e', 'console.log("out-line");console.error("err-line");console.log(process.cwd())'], { cwd: SCR, logFile: real });
+  for (let i = 0; i < 100 && !(existsSync(real) && readFileSync(real, 'utf8').includes(realpathSync(SCR))); i++) await new Promise((r) => setTimeout(r, 50));
+  const t = readFileSync(real, 'utf8'); assert.match(t, /out-line/); assert.match(t, /err-line/); assert.ok(t.split('\n').includes(realpathSync(SCR)), 'the child ran with cwd = the given root');
+  // tkWake passes cwd + logFile to the spawn seam
+  const x = await launched('wdlog'); const got = [];
+  const cli = fakeCli(); await W(x, { startOrResume: cli.fn, runTk: async ({ runExecution }) => { await runExecution({ run_id: 'r0', plan_digest: 'd0' }); throw new Error('death'); } }).catch(() => {});
+  const stPath = join(x.runDir, 'tk-state.json'); const s0 = JSON.parse(readFileSync(stPath, 'utf8')); writeFileSync(stPath, JSON.stringify({ ...s0, status: 'running', updated_ms: Date.now() }));
+  const seams = { readBootId: () => 'b2', readBtime: () => Math.floor(Date.now() / 1000) - 60, pidAlive: () => false, spawnDetached: (a, o) => got.push(o) };
+  const r = L.tkWake({ runDir: x.runDir, cpus: '2-7', seams, root: '/the/clone' });
+  assert.equal(r.act, true); assert.deepEqual(got, [{ cwd: '/the/clone', logFile: join(x.runDir, 'launcher.log') }]); assert.equal(r.alert, null); assert.match(r.explain, /boot id changed/);
+});
+
+test('F-R15-2: the watchdog prints the why for every decision and ALERTs (exit 2) when state is running, the lock pid is dead and nothing was launched; also on HOLD and a record without state; cpus must match the record', async () => {
+  const x = await launched('alert'); const seams = (boot, alive = false) => ({ readBootId: () => boot, readBtime: () => Math.floor(Date.now() / 1000) - 60, pidAlive: () => alive, spawnDetached: () => {} });
+  const w = (b, a) => L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: seams(b, a) });
+  assert.match(w('b1').alert, /launch record without tk-state\.json/); assert.equal(w('b1').why, 'no-state');
+  const stPath = join(x.runDir, 'tk-state.json'); const base = { status: 'running', boot_id: 'b1', pid: 1, updated_ms: Date.now() };
+  writeFileSync(stPath, JSON.stringify(base));
+  const same = w('b1'); assert.equal(same.act, false); assert.equal(same.why, 'same-boot'); assert.match(same.alert, /lock pid is dead and nothing was launched \(same-boot/); assert.ok(same.explain.length > 10);
+  writeFileSync(join(x.runDir, 'TK-LOCK'), JSON.stringify({ pid: 99, boot_id: 'b1' }));
+  const alive = w('b1', true); assert.equal(alive.why, 'supervisor-alive'); assert.equal(alive.alert, null);
+  assert.equal(w('b1', false).why, 'same-boot'); assert.ok(w('b1', false).alert, 'lock file present but its pid is dead');
+  writeFileSync(join(x.runDir, 'watchdog-resumes.json'), JSON.stringify({ boots: ['b2'] }));
+  assert.equal(w('b2').why, 'already-resumed-this-boot'); assert.match(w('b2').alert, /already-resumed-this-boot/);
+  writeFileSync(stPath, JSON.stringify({ ...base, status: 'hold', why: 'HOLD: execution 3 ended x' }));
+  const h = w('b2'); assert.equal(h.why, 'tk-hold'); assert.match(h.alert, /HOLD: execution 3/);
+  writeFileSync(stPath, JSON.stringify({ ...base, status: 'done' })); assert.equal(w('b2').alert, null);
+  assert.throws(() => L.tkWake({ runDir: x.runDir, cpus: '0-7', seams: seams('b2') }), /differs from the launch record cpus 2-7/);
+  // CLI: exit 2 and an ALERT line; the why line is always printed; no run-dir -> why no-run, exit 0
+  writeFileSync(stPath, JSON.stringify({ ...base, boot_id: L.bootId() })); rm2(join(x.runDir, 'TK-LOCK'));
+  const cli = spawnSync(process.execPath, ['verification/ops/a25-8-tk-launch.mjs', 'watchdog', '--run-dir', x.runDir, '--cpus', '2-7', '--dry-run'], { cwd: E.ROOT, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(cli.status, 2, cli.stderr); assert.match(cli.stdout, /^watchdog: why=same-boot act=false \(dry-run\): /m); assert.match(cli.stdout, /^ALERT: T-K state is running but the lock pid is dead/m);
+  const none = spawnSync(process.execPath, ['verification/ops/a25-8-tk-launch.mjs', 'watchdog', '--run-dir', join(x.d, 'nope'), '--cpus', '2-7'], { cwd: E.ROOT, encoding: 'utf8' });
+  assert.equal(none.status, 0); assert.match(none.stdout, /^watchdog: why=no-run act=false: /m); assert.doesNotMatch(none.stdout, /ALERT/);
+  const bad = spawnSync(process.execPath, ['verification/ops/a25-8-tk-launch.mjs', 'watchdog', '--run-dir', x.runDir, '--cpus', '0-7', '--dry-run'], { cwd: E.ROOT, encoding: 'utf8' });
+  assert.equal(bad.status, 3); assert.match(bad.stdout, /^ALERT: watchdog could not decide: .*differs from the launch record cpus/m);
+});
+
+test('parseArgs accepts prepare-clone; the default cpus is 2-7 and TK_CPUS must be a cpu list', async () => {
+  const o = L.parseArgs(['prepare-clone', '--origin', '/o', '--commit', 'a'.repeat(40), '--dir', '/d']); assert.equal(o.cmd, 'prepare-clone'); assert.equal(o.dir, '/d');
+  assert.throws(() => L.parseArgs(['prepare-clone', '--origin', '/o']), /needs --origin, --commit and --dir/);
+  assert.equal(L.DEFAULT_CPUS, '2-7');
+  const { d, runDir, mirrorDir } = dirs('cpus'); const before = tree(d);
+  await assert.rejects(L.start({ runDir, mirrorDir, env: { TK_CPUS: '0-7;rm' }, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /bad TK_CPUS/); assert.deepEqual(tree(d), before);
 });

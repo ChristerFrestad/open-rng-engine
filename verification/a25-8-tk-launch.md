@@ -1,25 +1,41 @@
-# A25-8 T-K launcher (CoS 2026-12-02 18:10 (L), W ruling (c))
+# A25-8 T-K launcher (CoS 2026-12-02 18:10 (L); 18:55 rulings: cores 2-7, evidence clone, watchdog alerts)
 
 `verification/ops/a25-8-tk-launch.mjs`: a thin binding of `buildTkPlan` / `runTk` (a25-8-tk.mjs, unchanged) to the existing run CLI
 (`a25-8-run.mjs` `startOrResume`, unchanged: supervisor seams, grant, key). No change to statistics, sampling, plan math, seam or gates.
 Nothing starts T-K until an operator runs `start`; no test does.
 
-## Commands (frozen sizing W = 8 parts, `taskset -c 0-7`, nice 19, ionice idle, SCHED_IDLE)
+## Runbook (CoS 18:55: T-K pinned to cores 2-7, W = 8 unchanged, TK_CPUS=2-7 is the default, watchdog --cpus 2-7)
+
+T-K runs ONLY from a dedicated pinned evidence clone (D22-5, F-R15-1) made at the FINAL, control-passed HEAD. `start` and the worker refuse in
+the dev repo (and in any tree that is not such a clone, is dirty, has moved HEAD, or has a symlinked node_modules), before ph0, any write, and any
+key draw. Nothing else may touch the clone during the run. `<RUN>` = /home/box/company/rng-work/a25-8-runs/tk-<UTCstamp>,
+`<MIRROR>` = /workspace/rng-backup/a25-8-tk-mirror/tk-<UTCstamp>, `<CLONE>` = /home/box/company/rng-work/a25-8-evidence/tk-<UTCstamp>-clone,
+`<TMPD>` = a fresh dir under /home/box/company/rng-work/a25-8-tmp containing the marker file `.rng-dedicated-tmpdir`. Nothing under /tmp.
 
 ```
-# 1. dry-run (writes nothing; prints plan digest, canonical-JSON sha256, 255 executions, preflight)
-node verification/ops/a25-8-tk-launch.mjs dry-run --run-dir <RUN> --mirror-dir <MIRROR>
+# 0. prepare the pinned clone (git clone --no-hardlinks, detached checkout of the commit, .git/evidence-clone.json, node_modules copied as a REAL directory)
+cd /home/box/company/rng-work/a25-8-impl && node verification/ops/a25-8-tk-launch.mjs prepare-clone --origin /home/box/company/rng-work/a25-8-impl --commit <FINAL_HEAD_SHA> --dir <CLONE>
 
-# 2. start = FRONT, WITHOUT the preload, from the clean repo at the launch HEAD, env var OPEN_RNG_FORCE_NOT_READY undefined:
-#    checks env + clean tree + `npm run check:ph0` READY, writes <RUN>/tk-plan.json (canonical JSON) and <RUN>/launch-record.json
-#    BEFORE any key draw, then spawns the detached WORKER (setsid-style) and prints its pid.
-TMPDIR=<dedicated marked dir under rng-work/a25-8-tmp> node verification/ops/a25-8-tk-launch.mjs start --run-dir <RUN> --mirror-dir <MIRROR> --tmp-base /home/box/company/rng-work/a25-8-tmp
-#    worker = taskset -c 0-7 nice -n 19 ionice -c3 chrt -i 0 node --import tools/ci/entropy-backstop.mjs a25-8-tk-launch.mjs run --run-dir <RUN> --mirror-dir <MIRROR>
+# 1. dry-run, from the clone (writes nothing; prints plan digest, canonical-JSON sha256, 255 executions, preflight)
+cd <CLONE> && node verification/ops/a25-8-tk-launch.mjs dry-run --run-dir <RUN> --mirror-dir <MIRROR>
+
+# 2. start = FRONT, WITHOUT the preload, from the clone, env var OPEN_RNG_FORCE_NOT_READY undefined:
+#    checks env + clone + clean tree + `npm run check:ph0` READY, writes <RUN>/tk-plan.json (canonical JSON) and <RUN>/launch-record.json
+#    BEFORE any key draw, then spawns the detached WORKER (cwd = <CLONE>, stdout/stderr -> <RUN>/launcher.log) and prints its pid.
+cd <CLONE> && TMPDIR=<TMPD> nice -n 19 ionice -c3 node verification/ops/a25-8-tk-launch.mjs start --run-dir <RUN> --mirror-dir <MIRROR> --tmp-base /home/box/company/rng-work/a25-8-tmp
+#    worker = taskset -c 2-7 nice -n 19 ionice -c3 chrt -i 0 node --import tools/ci/entropy-backstop.mjs verification/ops/a25-8-tk-launch.mjs run --run-dir <RUN> --mirror-dir <MIRROR>
 
 # 3. the watchdog (hourly routine): keyless, needs NO preload (it only decides and spawns; the spawned worker command carries the preload)
-cd <repo> && TMPDIR=<dedicated marked dir> taskset -c 0-7 nice -n 19 ionice -c3 node verification/ops/a25-8-tk-launch.mjs watchdog --run-dir <RUN> --cpus 0-7
-#    spawns: taskset -c 0-7 nice -n 19 ionice -c3 chrt -i 0 node --import tools/ci/entropy-backstop.mjs a25-8-tk-launch.mjs resume --run-dir <RUN>
+cd <CLONE> && TMPDIR=<TMPD> taskset -c 2-7 nice -n 19 ionice -c3 node verification/ops/a25-8-tk-launch.mjs watchdog --run-dir <RUN> --cpus 2-7
+#    spawns (cwd <CLONE>, stdout/stderr appended to <RUN>/launcher.log):
+#    taskset -c 2-7 nice -n 19 ionice -c3 chrt -i 0 node --import tools/ci/entropy-backstop.mjs verification/ops/a25-8-tk-launch.mjs resume --run-dir <RUN>
+#    --cpus must equal the launch record's cpus (2-7), else the watchdog refuses.
 ```
+
+Watchdog output (F-R15-2): the JSON decision, then always one line `watchdog: why=<why> act=<bool>: <explanation>`. It prints `ALERT: <text>` and
+exits 2 when (a) state is running, the lock pid is dead and nothing was launched (same-boot death, already-resumed-this-boot, cap, hold-death-before-reboot),
+(b) the state is `hold` (a HOLD is for review, never auto-resumed), (c) a launch record exists without tk-state.json (the worker never started: read
+`<RUN>/launcher.log`). Exit 3 + ALERT when it cannot decide (unreadable state, cpus mismatch). `supervisor-alive`, `tk-done` and `no-run` exit 0.
 
 `a25-8-resume-watchdog.mjs` (the per-execution watchdog) is unchanged and also runs without the preload; it cannot drive T-K because it
 watches one `<run>/run/EVENTS*`, so `watchdog` above is the T-K trigger (same `decide()`, same one-automatic-resume-per-boot marker
@@ -39,5 +55,5 @@ watches one `<run>/run/EVENTS*`, so `watchdog` above is the T-K trigger (same `d
 - `runTk` extra fill rounds reuse the same execution plans (same run_id); the launcher runs them in distinct run-dirs by ordinal.
 - Events are read keylessly from the EVENTS files after the supervisor finalized the execution (advisory parse; the MAC check was the supervisor's).
 - Supervisor timeouts (frozen, not changed): tick 5 s, helper watch W = 300 s, gap G = 600 s, slack 30 s, M-1 margin 150 s. They assume a part is scheduled
-  at least once per 300 s. At SCHED_IDLE + nice 19, 8 parts on 8 cores shared with other box work pinned to cores 0 and 1: cores 2-7 are RNG's alone, so a
-  part cannot be starved there; a part that migrates to 0 or 1 under sustained load may stall, and a stall > 300 s would be timed out as a void. Not changed.
+  at least once per 300 s. W = 8 parts share 6 cores (2-7) at SCHED_IDLE / nice 19 (CoS 18:55): the parts are oversubscribed 8:6 against each other, and
+  other box work is pinned to cores 0 and 1, outside the T-K cpuset, so it cannot starve a part. A stall > 300 s would be timed out as a void. Not changed.

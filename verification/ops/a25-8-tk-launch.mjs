@@ -5,7 +5,7 @@
 //
 // Commands (all take --run-dir ABS, the T-K root; start/dry-run also --mirror-dir ABS):
 //   dry-run  print the computed plan (digest, sha256 of its canonical JSON, counts, preflight); writes NOTHING.
-//   start    FRONT, run WITHOUT the backstop preload: refuses unless the env var OPEN_RNG_FORCE_NOT_READY is undefined, the repo
+//   start    FRONT (from the pinned evidence clone; T-K cores 2-7), run WITHOUT the backstop preload: refuses unless the env var OPEN_RNG_FORCE_NOT_READY is undefined, the repo
 //            tree is clean and `npm run check:ph0` is green with `harness readiness: READY (... N of N ..., 0 open`;
 //            then writes tk-plan.json (canonical JSON) and launch-record.json BEFORE any key draw, and spawns the WORKER
 //            detached (setsid-style) at taskset/nice 19/ionice idle/SCHED_IDLE. Prints the worker pid.
@@ -13,9 +13,11 @@
 //            launch-record head, READY, and that the rebuilt plan has the recorded sha256; takes the root lock; replays runTk,
 //            executing each execution once in its own run-dir <root>/ex/<ord> (start when it has no a25-8-run.json, resume
 //            when it has; a finalized one is only read), never drawing a key twice. Any non-complete execution is a HOLD.
+//   prepare-clone  (F-R15-1, D22-5) make the dedicated pinned evidence clone at a commit (stream-launcher prepareEvidenceClone) and copy
+//            node_modules into it as a REAL directory. start and run/resume refuse outside such a clone, before any key draw.
 //   watchdog the keyless boot trigger for T-K (decide() of a25-8-resume-watchdog.mjs, on the active execution + root lock);
 //            needs NO preload: it only decides and spawns the worker, whose command line carries the preload.
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, linkSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -26,6 +28,8 @@ import { decide, resumeCommand, pidAlive, eventsView, MARKER, AUTO_RESUME_CAP } 
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const FORCE_ENV = 'OPEN_RNG_FORCE_NOT_READY';
+export const DEFAULT_CPUS = '2-7'; // CoS 18:55 (2): T-K is pinned to cores 2-7 (cores 0,1 stay for other box work); W = 8 is unchanged (8 parts on 6 cores)
+const CPUS_RE = /^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$/;
 const SELF = fileURLToPath(import.meta.url);
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 const fail = (m) => { throw new Error(`a25-8-tk-launch: ${m}`); };
@@ -76,6 +80,34 @@ export function checkTree(root = ROOT, run = spawnSync) {
   if (!/^[0-9a-f]{40}$/.test(s.head)) fail('refused: HEAD is not a commit sha');
   if (!s.clean) fail(`refused: the repo tree is not clean (${s.dirty.length} path(s), first: ${s.dirty[0]})`);
   return s;
+}
+// F-R15-1 (D22-5): evidence only from a dedicated pinned clone (.git/evidence-clone.json for the exact HEAD/tree, tree clean) whose
+// node_modules is a real directory (a symlink is untracked in the clone and breaks the clean-tree check). Checked by `start` and by
+// the worker BEFORE anything is written or any key is drawn. deps.cloneState is a test seam (never reachable from the CLI).
+export async function checkClone(root = ROOT, deps = {}) {
+  if (deps.cloneState) { const c = await deps.cloneState(root); if (!c.ok) fail(`refused: not a dedicated pinned evidence clone (D22-5): ${(c.why ?? []).join('; ')}`); return c; }
+  const SL = await import('../harness/stream-launcher.mjs');
+  const c = SL.pinnedCloneState(root, null);
+  const why = [...c.why];
+  let st = null; try { st = lstatSync(join(root, 'node_modules')); } catch { /* missing */ }
+  if (!st) why.push('node_modules is missing (copy it into the clone as a real directory)');
+  else if (st.isSymbolicLink() || !st.isDirectory()) why.push('node_modules is not a real directory (a symlink is untracked in the clone: copy it with cp -a)');
+  if (why.length) fail(`refused: not a dedicated pinned evidence clone (D22-5): ${why.join('; ')}`);
+  return c;
+}
+// prepare-clone: the runbook step. origin is a git work tree, commit a full sha.
+export async function prepareClone({ origin, commit, dir }) {
+  if (!origin?.startsWith('/') || !dir?.startsWith('/')) fail('--origin and --dir must be absolute');
+  if (dir.startsWith('/tmp/')) fail('refused: nothing under /tmp');
+  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) fail('--commit must be a full 40-hex sha');
+  if (existsSync(dir)) fail(`refused: ${dir} already exists`);
+  const SL = await import('../harness/stream-launcher.mjs');
+  const r = SL.prepareEvidenceClone(origin, commit, dir);
+  const nmSrc = join(origin, 'node_modules');
+  // a real directory copy (symlinks inside kept verbatim, like cp -a); fs only, so it also works under the backstop preload
+  if (existsSync(nmSrc)) cpSync(nmSrc, join(dir, 'node_modules'), { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+  const c = await checkClone(dir);
+  return { prepared: true, dir, head: r.head, tree: r.tree, pinned_state_ok: c.ok };
 }
 export function readinessNow(root = ROOT, deps = {}) { // in-process READY check (the worker cannot spawn npm under the preload)
   return deps.readiness ? deps.readiness() : import('../harness/evidence-entry.mjs').then((E) => E.harnessReadiness(root));
@@ -131,6 +163,8 @@ export async function start({ runDir, mirrorDir, tmpBase, deps = {}, env = proce
   const p = P(runDir);
   if (existsSync(p.record) || existsSync(p.plan)) fail('refused: this run-dir already has a launch record; use resume');
   checkEnv(env);
+  if (!CPUS_RE.test(String(env.TK_CPUS ?? DEFAULT_CPUS))) fail(`refused: bad TK_CPUS ${env.TK_CPUS}`);
+  await checkClone(root, deps); // F-R15-1: before the tree check, ph0 and every write
   const git = checkTree(root, deps.spawnSync);
   const ph0 = (deps.checkPh0 ?? checkPh0)(root, { tmpBase, run: deps.run });
   const m = materialize(loadKTests(root), deps);
@@ -144,7 +178,7 @@ export async function start({ runDir, mirrorDir, tmpBase, deps = {}, env = proce
     plan_file: p.plan, plan_sha256: m.sha256, plan_digest: m.plan_digest, executions: m.executions, w_parts: W_PARTS,
     prereg_sha256: PREREG_SHA256, sizing_sha256: SIZING_SHA256, segs_sha256: SEGS_SHA256,
     run_dir: runDir, mirror_dir: mirrorDir, tmpdir: env.TMPDIR ?? null, front_pid: process.pid, boot_id: (deps.bootId ?? bootId)(),
-    created_iso: new Date().toISOString(), created_cet: cet(), cpus: String(env.TK_CPUS ?? '0-7'),
+    created_iso: new Date().toISOString(), created_cet: cet(), cpus: String(env.TK_CPUS ?? DEFAULT_CPUS),
   };
   writeOnce(p.record, `${canonicalJson(record)}\n`);
   const argv = ['taskset', '-c', record.cpus, 'nice', '-n', '19', 'ionice', '-c', '3', 'chrt', '-i', '0', process.execPath, '--import', join(root, 'tools/ci/entropy-backstop.mjs'), SELF, 'run', '--run-dir', runDir, '--mirror-dir', mirrorDir];
@@ -199,6 +233,7 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {} }
   const p = P(runDir);
   if (!existsSync(p.record)) fail('refused: no launch record (start first)');
   checkEnv(env);
+  await checkClone(root, deps); // F-R15-1: before the lock, the state and any key draw
   const rec = readJson(p.record);
   const git = checkTree(root, deps.spawnSync);
   if (git.head !== rec.head) fail(`refused: HEAD ${git.head} != launch record head ${rec.head}`);
@@ -225,12 +260,29 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {} }
   } finally { lk.unlock?.(); }
 }
 
+// F-R15-2: the watchdog-spawned worker gets cwd = the clone root and stdout/stderr appended to <run-dir>/launcher.log (a refusal or crash is never silent).
+export function spawnLogged(argv, { cwd, logFile, spawn: spawnFn = spawn, now = () => new Date().toISOString() }) {
+  const fd = openSync(logFile, 'a', 0o600);
+  try {
+    writeFileSync(fd, `${now()} watchdog-spawn: ${argv.join(' ')}\n`);
+    const c = spawnFn(argv[0], argv.slice(1), { detached: true, stdio: ['ignore', fd, fd], cwd });
+    c.unref?.();
+    return c;
+  } finally { closeSync(fd); }
+}
+
 // ---- watchdog (keyless) -----------------------------------------------------------------------------------------------
-export function tkWake({ runDir, cpus, node = process.execPath, seams, dryRun = false }) {
+// Returns { act, why, explain, alert, ... }. alert is a string (the CLI prints `ALERT: ...` and exits 2) when a human must look: the root is
+// running but nothing is alive and nothing was launched, or the root is on HOLD, or a launch record has no state.
+export function tkWake({ runDir, cpus, node = process.execPath, seams, dryRun = false, root = ROOT }) {
   const p = P(runDir);
-  if (!existsSync(p.record) || !existsSync(p.state)) return { act: false, why: 'no-run', dryRun, argv: null };
+  if (!existsSync(p.record)) return { act: false, why: 'no-run', explain: 'no launch record in this run-dir: T-K was never started here', alert: null, dryRun, argv: null };
+  if (!existsSync(p.state)) return { act: false, why: 'no-state', explain: 'launch record exists but the worker never wrote tk-state.json (it refused or died before the lock; read launcher.log)', alert: 'launch record without tk-state.json: the worker never started (see launcher.log)', dryRun, argv: null };
+  let rec = null; try { rec = readJson(p.record); } catch { fail('launch-record.json is unreadable'); }
+  if (rec.cpus !== undefined && String(rec.cpus) !== String(cpus)) fail(`watchdog --cpus ${cpus} differs from the launch record cpus ${rec.cpus}`);
   const state = readJson(p.state);
-  if (state.status !== 'running') return { act: false, why: `tk-${state.status}`, dryRun, argv: null };
+  if (state.status === 'done') return { act: false, why: 'tk-done', explain: 'COUNT loop finished', alert: null, dryRun, argv: null };
+  if (state.status !== 'running') return { act: false, why: `tk-${state.status}`, explain: `state is ${state.status}: ${state.why ?? 'no reason recorded'}; a HOLD is for review, never auto-resumed`, alert: `T-K state is ${state.status}: ${state.why ?? 'no reason recorded'}`, dryRun, argv: null };
   let lock = null; try { lock = readJson(p.lock); } catch { lock = null; }
   const active = state.run_dir && existsSync(join(state.run_dir, 'run')) ? eventsView(join(state.run_dir, 'run')) : { sessions: 0, complete: false, terminal: null, operatorStopped: false, lastSessionBoot: null, lastWallMs: null };
   // Between executions the finished execution reads "complete"; the root is still running, so it is not a terminal view.
@@ -239,26 +291,39 @@ export function tkWake({ runDir, cpus, node = process.execPath, seams, dryRun = 
   const mpath = join(runDir, MARKER); let marker = { boots: [] }; try { marker = readJson(mpath); } catch { /* none yet */ }
   const bootNow = seams.readBootId();
   const d = decide({ bootNow, btimeS: seams.readBtime ? seams.readBtime() : null, view, lock, pidAlive: seams.pidAlive, marker });
+  const lockAlive = !!(lock && lock.boot_id === bootNow && seams.pidAlive(lock.pid));
+  const EXPLAIN = {
+    'supervisor-alive': 'the worker holds TK-LOCK and its pid is alive: nothing to do',
+    'same-boot': 'the last session ran in THIS boot and its pid is dead: a same-boot death is not a reboot, no automatic resume (the operator must look)',
+    'already-resumed-this-boot': 'this boot already had its one automatic resume and the worker is dead again',
+    'auto-resume-cap': `the automatic resume cap (${AUTO_RESUME_CAP}) is used up`,
+    'hold-death-before-reboot': 'the last heartbeat is older than this boot minus the M-1 margin: not a reboot death, no launch',
+    'boot-id-change': 'the boot id changed since the last session: one automatic resume',
+    'operator-stopped': 'an operator stop is only resumed by the operator', 'no-run': 'no sessions', complete: 'complete',
+  };
+  const explain = EXPLAIN[d.why] ?? d.why;
+  const alert = !d.act && !lockAlive ? `T-K state is running but the lock pid is dead and nothing was launched (${d.why}: ${explain})` : null;
   const argv = d.act ? resumeCommand({ node, cli: SELF, runDir, cpus }) : null;
-  if (!d.act || dryRun) return { ...d, dryRun, argv };
+  if (!d.act || dryRun) return { ...d, explain, alert, dryRun, argv };
   writeAtomic(mpath, JSON.stringify({ boots: [...(marker.boots ?? []), bootNow] })); // BEFORE the launch: one automatic resume per boot
-  seams.spawnDetached(argv);
-  return { ...d, argv };
+  seams.spawnDetached(argv, { cwd: root, logFile: p.log });
+  return { ...d, explain, alert: null, argv };
 }
 
 // ---- CLI --------------------------------------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  if (!['dry-run', 'start', 'run', 'resume', 'watchdog'].includes(cmd)) fail(`unknown command ${cmd}`);
-  const o = { cmd, runDir: null, mirrorDir: null, cpus: null, dryRun: false, tmpBase: null };
+  if (!['dry-run', 'start', 'run', 'resume', 'watchdog', 'prepare-clone'].includes(cmd)) fail(`unknown command ${cmd}`);
+  const o = { cmd, runDir: null, mirrorDir: null, cpus: null, dryRun: false, tmpBase: null, origin: null, commit: null, dir: null };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i], v = () => { const x = rest[++i]; if (x === undefined) fail(`${a} needs a value`); return x; };
-    if (a === '--run-dir') o.runDir = v(); else if (a === '--mirror-dir') o.mirrorDir = v(); else if (a === '--cpus') o.cpus = v(); else if (a === '--tmp-base') o.tmpBase = v(); else if (a === '--dry-run') o.dryRun = true;
+    if (a === '--run-dir') o.runDir = v(); else if (a === '--mirror-dir') o.mirrorDir = v(); else if (a === '--cpus') o.cpus = v(); else if (a === '--tmp-base') o.tmpBase = v(); else if (a === '--origin') o.origin = v(); else if (a === '--commit') o.commit = v(); else if (a === '--dir') o.dir = v(); else if (a === '--dry-run') o.dryRun = true;
     else fail(`unknown argument ${a}`);
   }
-  if (cmd !== 'dry-run' && (!o.runDir || !o.runDir.startsWith('/'))) fail('--run-dir must be absolute');
+  if (cmd !== 'dry-run' && cmd !== 'prepare-clone' && (!o.runDir || !o.runDir.startsWith('/'))) fail('--run-dir must be absolute');
   if (cmd === 'watchdog' && !o.cpus) fail('watchdog needs --cpus');
   if (['start', 'dry-run'].includes(cmd) && o.mirrorDir && !o.mirrorDir.startsWith('/')) fail('--mirror-dir must be absolute');
+  if (cmd === 'prepare-clone' && (!o.origin || !o.commit || !o.dir)) fail('prepare-clone needs --origin, --commit and --dir');
   if (cmd === 'start' && !o.mirrorDir) fail('start needs --mirror-dir');
   return o;
 }
@@ -269,11 +334,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const done = (pr) => pr.then(out, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
   if (o.cmd === 'dry-run') out(dryRun(o));
   else if (o.cmd === 'start') done(start(o));
+  else if (o.cmd === 'prepare-clone') done(prepareClone(o));
   else if (o.cmd === 'watchdog') {
     const seams = {
       readBootId: bootId, readBtime: () => { const m = /^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8')); return m ? Number(m[1]) : null; }, pidAlive,
-      spawnDetached: (argv) => { const c = spawn(argv[0], argv.slice(1), { detached: true, stdio: 'ignore' }); c.unref(); },
+      spawnDetached: (argv, opts) => { spawnLogged(argv, opts); },
     };
-    out(tkWake({ runDir: o.runDir, cpus: o.cpus, seams, dryRun: o.dryRun }));
+    try {
+      const r = tkWake({ runDir: o.runDir, cpus: o.cpus, seams, dryRun: o.dryRun });
+      out(r);
+      process.stdout.write(`watchdog: why=${r.why} act=${r.act}${r.dryRun ? ' (dry-run)' : ''}: ${r.explain}\n`);
+      if (r.alert) { process.stdout.write(`ALERT: ${r.alert}\n`); process.exitCode = 2; }
+    } catch (e) { process.stdout.write(`ALERT: watchdog could not decide: ${e.message}\n`); process.exitCode = 3; }
   } else done(work(o));
 }
