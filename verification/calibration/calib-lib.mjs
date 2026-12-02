@@ -170,7 +170,11 @@ export function walRead(f) {
   for (const c of chunks) {
     if (c.kind !== 'chunk' || !Number.isSafeInteger(c.r0) || !Number.isSafeInteger(c.r1) || !(c.r1 > c.r0) || !Array.isArray(c.out) || c.out.length !== c.r1 - c.r0) throw new Error(`${f}: malformed chunk (refusing)`);
     chunkShape(c, R, CH, f);
-    for (const x of c.out) { if (seen.has(x.rep) || x.rep < c.r0 || x.rep >= c.r1) throw new Error(`${f}: rep ${x.rep} duplicated or outside its chunk (refusing)`); seen.add(x.rep); }
+    for (const x of c.out) {
+      // O-R10-2 (CONTROL-RESULT-10 97230484; CoS 10:15): every rep is a safe integer, refused at read time
+      if (!x || typeof x !== 'object' || !Number.isSafeInteger(x.rep)) throw new Error(`${f}: rep ${JSON.stringify(x?.rep ?? x)} is not an integer (refusing)`);
+      if (seen.has(x.rep) || x.rep < c.r0 || x.rep >= c.r1) throw new Error(`${f}: rep ${x.rep} duplicated or outside its chunk (refusing)`); seen.add(x.rep);
+    }
   }
   return { header: recs[0], chunks, tornBytes: Buffer.byteLength(torn, 'utf8'), size: Buffer.byteLength(t, 'utf8') };
 }
@@ -191,7 +195,9 @@ export function walOpen(f, header) {
   if (w && w.tornBytes) { cut = w.tornBytes; truncateSync(f, w.size - w.tornBytes); }
   if (!w) appendSync(f, walLine({ kind: 'header', ...header }));
   const done = new Map(); for (const c of w?.chunks ?? []) for (const x of c.out) done.set(x.rep, x);
-  return { done, stale, cut, append: ({ r0, r1, out }) => { chunkShape({ r0, r1 }, header.R, header.CH, f); appendSync(f, walLine({ kind: 'chunk', r0, r1, out })); for (const x of out) done.set(x.rep, x); } };
+  return { done, stale, cut, append: ({ r0, r1, out }) => { chunkShape({ r0, r1 }, header.R, header.CH, f);
+    // O-R10-2: append checks out like walRead does: one entry per rep, each a safe integer in [r0, r1), no duplicate
+    if (!Array.isArray(out) || out.length !== r1 - r0 || new Set(out.map((x) => x?.rep)).size !== out.length || out.some((x) => !x || !Number.isSafeInteger(x.rep) || x.rep < r0 || x.rep >= r1)) throw new Error(`${f}: chunk ${r0}..${r1} out is not exactly one integer rep per slot (refusing)`); appendSync(f, walLine({ kind: 'chunk', r0, r1, out })); for (const x of out) done.set(x.rep, x); } };
 }
 // The chunks still to run for reps 0..R-1 (fixed boundaries r0 = 0, CH, 2 CH, ...; a chunk is skipped when all its reps are in).
 export function pendingChunks(R, done, CH = CHUNK) { const t = []; for (let r = 0; r < R; r += CH) { const r1 = Math.min(R, r + CH); let all = true; for (let k = r; k < r1; k++) if (!done.has(k)) { all = false; break; } if (!all) t.push({ r0: r, r1 }); } return t; }

@@ -112,3 +112,17 @@ test('O-R9-1: duplicateJsonKey decodes keys as JSON does, any depth; strings wit
   assert.equal(D('{"x":{"k":1,"k":2}}'), 'k'); assert.equal(D('[{"k":1},{"k":2}]'), null, 'same key in two objects is not a duplicate');
   assert.equal(D('{"a":"}\\"","b":"\\\\","c":[1,{"d":null}]}'), null); assert.equal(D('{}'), null); assert.equal(D(' { "a" : 1 , "b" : 2 } '), null);
 });
+test('O-R10-2: walRead refuses a non-integer rep at read time (fractional, string, null, missing); append checks out reps', async () => {
+  for (const [bad, why] of [[0.5, 'fractional'], ['1', 'string'], [null, 'null'], [undefined, 'missing'], [2 ** 53, 'unsafe']]) {
+    const d = dir('rep'); await assert.rejects(harness(d, { failAt: 2 }).go(), /simulated kill/);
+    const f = join(d, 'entry-00.wal'); const out = [fakeOut(0, 6), fakeOut(0, 7), { ...fakeOut(0, 8), rep: bad }];
+    if (bad === undefined) delete out[2].rep;
+    appendFileSync(f, shaLine({ kind: 'chunk', r0: 6, r1: 9, out }));
+    assert.throws(() => L.walRead(f), /is not an integer \(refusing\)/, why);
+    await assert.rejects(harness(d).go(), /is not an integer/, why);
+  }
+  const w = L.walOpen(join(dir('app2'), 'e.wal'), { entry: 'x', R: 10, CH: 3 });
+  for (const out of [[fakeOut(0, 0), fakeOut(0, 1), { ...fakeOut(0, 2), rep: 2.5 }], [fakeOut(0, 0), fakeOut(0, 1), fakeOut(0, 5)], [fakeOut(0, 0), fakeOut(0, 0), fakeOut(0, 1)], [fakeOut(0, 0), fakeOut(0, 1)]])
+    assert.throws(() => w.append({ r0: 0, r1: 3, out }), /not exactly one integer rep per slot/, JSON.stringify(out.map((x) => x.rep)));
+  w.append({ r0: 0, r1: 3, out: [0, 1, 2].map((r) => fakeOut(0, r)) }); assert.equal(w.done.size, 3);
+});
