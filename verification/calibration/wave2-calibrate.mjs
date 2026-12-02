@@ -13,6 +13,9 @@
 //                     default. The values used are recorded in the results (rule.M_cal and per row); the file is covered
 //                     by the release ("mcal-file: <sha256>" must equal it; a release naming one refuses a run without it).
 //   --cap-core-h N    core-hour cap enforced by the meter; default 10, hard maximum 60.
+// L-R5-6 (CONTROL-RESULT-5): the release binds the run shape: "cap-core-h: N", "reps: R" and "entries: i,j,..." (or
+// "entries: all"), each exactly once and each equal to the effective argv (defaults included); --reps/--entries are
+// strict (positive integer; distinct indices 0..25) and may be given once.
 // Resumable per entry (<run-dir>/entry-NN.json, atomic, with digests). Default run dir under /workspace/rng-backup.
 // Usage: nice -n 19 ionice -c3 node verification/calibration/wave2-calibrate.mjs --after-control F [--entries i,j] [--reps R] [--run-dir D] [--out F]
 //        [--mcal-file F] [--cap-core-h N]
@@ -37,6 +40,20 @@ export function parseCap(argv) {
   const n = Number(v);
   if (!(n > 0) || n > CAP_CORE_H_MAX) throw new Error(`--cap-core-h ${v}: must be > 0 and <= ${CAP_CORE_H_MAX}`);
   return { cap_core_h: n, budget_core_s: n * 3600 };
+}
+// L-R5-6: --reps (default A6.R) and --entries (default all, in index order); returns the release form of each.
+export function parseRun(argv) {
+  const r = oneArg(argv, '--reps'); const e = oneArg(argv, '--entries');
+  if (r === null || (r !== undefined && !/^[1-9]\d{0,6}$/.test(r))) throw new Error(`--reps ${r}: must be a positive integer`);
+  const R = r === undefined ? A6.R : Number(r);
+  let idx = ENTRIES.map((_, i) => i);
+  if (e !== undefined) {
+    if (e === null || !/^\d{1,2}(,\d{1,2})*$/.test(e)) throw new Error(`--entries ${e}: must be i,j,... (entry indices)`);
+    idx = e.split(',').map(Number);
+    for (const i of idx) if (i >= ENTRIES.length) throw new Error(`--entries: ${i} is not an entry index (0..${ENTRIES.length - 1})`);
+    if (new Set(idx).size !== idx.length) throw new Error('--entries: an index is named more than once');
+  }
+  return { R, idx, entries: e === undefined ? 'all' : idx.join(',') };
 }
 // --mcal-file: null when absent; else { path, sha256, values } (values: entry id -> M_cal). Unknown ids, non-integers,
 // zero/negative, duplicate keys in the text and an empty object are refused.
@@ -121,6 +138,12 @@ export function guard(argv, { priority = getPriority(), exists = existsSync, rea
   if (rel === 'dup') return 'refused: release file names mcal-file more than once';
   if (mc && rel !== mc.sha256) return `refused: mcal-file digest ${rel} != file ${mc.sha256}`;
   if (!mc && rel !== null) return 'refused: the release names an mcal-file but --mcal-file was not given';
+  // L-R5-6: the release binds cap, reps and entries (each line exactly once, equal to the effective argv).
+  let cap, run; try { cap = parseCap(argv); run = parseRun(argv); } catch (e) { return `refused: ${e.message}`; }
+  const rc = field('cap-core-h'), rr = field('reps'), re = field('entries');
+  if (rc === null || !/^\d+(\.\d+)?$/.test(rc) || Number(rc) !== cap.cap_core_h) return `refused: release cap-core-h ${rc} != effective --cap-core-h ${cap.cap_core_h} (one line required)`;
+  if (rr === null || rr !== String(run.R)) return `refused: release reps ${rr} != effective --reps ${run.R} (one line required)`;
+  if (re === null || re !== run.entries) return `refused: release entries ${re} != effective --entries ${run.entries} (one line required)`;
   if (priority !== 19) return `refused: niceness ${priority}, must be 19 (nice -n 19 ionice -c3)`;
   return null;
 }
@@ -136,9 +159,7 @@ if (!isMainThread) {
   const why = guard(process.argv);
   if (why) { console.error(`wave2-calibrate: ${why}`); process.exit(2); }
   const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-  const R = Number(arg('--reps', A6.R));
-  const which = arg('--entries', null);
-  const idx = which ? which.split(',').map(Number) : ENTRIES.map((_, i) => i);
+  const { R, idx } = parseRun(process.argv); // validated and bound to the release by guard (L-R5-6)
   const outFile = arg('--out', fileURLToPath(new URL('./wave2-results.json', import.meta.url)));
   const runDir = arg('--run-dir', '/workspace/rng-backup/calibration-run-w2');
   const mc = loadMcal(process.argv); const { cap_core_h, budget_core_s } = parseCap(process.argv); // validated by guard
