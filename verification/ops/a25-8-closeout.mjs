@@ -45,23 +45,36 @@ const parseLine = (l) => {
 // seq = its index from 0 and this run_id, and a known kind. Returns { events, unverified, diverged }: unverified are the
 // parsable lines outside the view (either copy); diverged = two copies differ before the tail (readLog would throw).
 export function keylessView(runRun, mirrorDir, run_id) {
-  const events = []; const unverified = []; let diverged = false; let stop = false;
+  const events = []; const unverified = []; const recorded = []; const tails = []; let diverged = false; let stop = false;
   for (let s = 1; existsSync(join(runRun, `EVENTS.s${s}`)); s++) {
-    const rd = (p) => { if (!existsSync(p)) return []; const t = readFileSync(p, 'utf8'); const ls = t.split('\n'); ls.pop(); return ls; };
-    const a = rd(join(runRun, `EVENTS.s${s}`)); const b = mirrorDir ? rd(join(mirrorDir, `EVENTS.s${s}`)) : [];
+    const rd = (p) => { if (!existsSync(p)) return { ls: [], torn: 0 }; const t = readFileSync(p, 'utf8'); const ls = t.split('\n'); const last = ls.pop(); return { ls, torn: last ? 1 : 0 }; };
+    const A = rd(join(runRun, `EVENTS.s${s}`)); const B = mirrorDir ? rd(join(mirrorDir, `EVENTS.s${s}`)) : { ls: [], torn: 0 };
+    const a = A.ls, b = B.ls;
     let n = 0;
     if (!stop) {
       while (n < a.length && n < b.length && a[n] === b[n]) {
         const x = parseLine(a[n]);
         if (!x || x.o.seq !== events.length || x.o.run_id !== run_id || !KINDS.includes(x.o.kind)) { stop = true; break; }
-        events.push({ ...x, raw: a[n] }); n += 1;
+        events.push({ ...x, raw: a[n], s }); n += 1;
       }
       if (!stop && n < Math.min(a.length, b.length)) { diverged = true; stop = true; }
       if (!stop && Math.abs(a.length - b.length) > 1) { diverged = true; stop = true; }
     }
-    for (const l of [...a.slice(n), ...b.slice(n)]) { const x = parseLine(l); if (x) unverified.push(x); }
+    const rest = [...a.slice(n).map((l) => ({ l, side: 'local' })), ...b.slice(n).map((l) => ({ l, side: 'mirror' }))].map((r) => ({ ...r, x: parseLine(r.l) }));
+    // what readLog counts as dropped for this session (lines in one copy only, plus torn segments)
+    tails.push({ s, inView: !stop, count: rest.length + A.torn + B.torn, lines: rest.filter((r) => r.x).map((r) => ({ ...r.x, s, side: r.side })) });
   }
-  return { events, unverified, diverged };
+  // L-R6-1 (CONTROL-RESULT-6): a session tail is RECORDED as dropped when a later session in the view emitted
+  // events-tail-dropped with count = all tails of the sessions before it (readLog's count is cumulative). Such lines
+  // were never acted on and the chain says so; they are not stray. Everything else outside the view is unverified.
+  const isRec = new Set();
+  for (const ev of events) {
+    if (ev.o.kind !== 'events-tail-dropped') continue;
+    const before = tails.filter((t) => t.s < ev.s); const cum = before.reduce((a, t) => a + t.count, 0);
+    if (cum > 0 && ev.o.count === cum && before.every((t) => t.inView)) for (const t of before) isRec.add(t.s);
+  }
+  for (const t of tails) for (const x of t.lines) (isRec.has(t.s) ? recorded : unverified).push(x);
+  return { events, unverified, recorded, diverged };
 }
 // Key file state, keyless: intact = 0400 regular 32 B, not all zero; zeroed = 32 B all zero (step 3 overwrite done);
 // absent; unexpected = anything else (symlink, other size, nlink > 1). The bytes read for the zero test are wiped.
@@ -104,6 +117,7 @@ function writeOnce(path, bytes) {
 // sessions of a finalize redo (L-R5-2) and a dropped torn tail at their start. After key-destroyed: its session-end
 // and later refusals (a session that found the run finalized).
 const isRedo = (o) => (o.kind === 'session' && o.cause === 'finalize') || o.kind === 'events-tail-dropped';
+const intentIsHead = (events) => { const ii = events.map((x) => x.o.kind).lastIndexOf('key-destroy-intent'); return ii >= 0 && events.slice(ii + 1).every((x) => isRedo(x.o)); };
 const isAfterKd = (o) => (o.kind === 'session-end' && o.reason === 'finalized') || o.kind === 'refused' || o.kind === 'events-tail-dropped';
 // The verifier (L-R5-4 strict). events: the keyless view. Exactly one form is valid:
 //  signed-not-reverified: exactly one intent and one key-destroyed; key-destroyed after the intent with only redo lines
@@ -159,9 +173,20 @@ export function closeOutState(runDir, keyPath, { mirrorDir, run_id, mutate = tru
   const compSha = existsSync(compPath) ? sha(readFileSync(compPath)) : null;
   const markerPath = join(runRun, MARKER);
   let marker = null;
-  if (existsSync(markerPath)) { try { marker = JSON.parse(readFileSync(markerPath, 'utf8')); } catch { return hold('marker-invalid', { detail: 'key-destroyed.unsigned.json is not valid JSON' }); } }
+  if (existsSync(markerPath)) {
+    try { marker = JSON.parse(readFileSync(markerPath, 'utf8')); } catch { return hold('marker-invalid', { detail: 'key-destroyed.unsigned.json is not valid JSON' }); }
+    // L-R6-2: an existing marker must be a JSON object (null, an array or a number is not "no marker"), before any change
+    if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return hold('marker-invalid', { detail: `key-destroyed.unsigned.json is ${marker === null ? 'null' : Array.isArray(marker) ? 'an array' : typeof marker}, not an object` });
+  }
   if (view.diverged) return hold('events-diverged', { detail: 'local and mirror EVENTS differ before the tail' });
-  const stray = view.unverified.filter((x) => CLOSE_KINDS.has(x.o.kind));
+  let stray = view.unverified.filter((x) => CLOSE_KINDS.has(x.o.kind));
+  // L-R6-1 (b): a crash between the local and the mirror append of key-destroyed (key already unlinked). When the only
+  // stray close-out line is one LOCAL-only key-destroyed (the append order is local, then mirror) with the next seq, in the last session, after an in-view intent that is
+  // the head (only finalize-redo lines after it), and the key is absent, it is ignored: the close-out falls back to the unsigned-marker form (pending
+  // control sign-off), exactly what the intent alone gives keylessly. It adds nothing an attacker could not get anyway.
+  const lastS = view.events.at(-1)?.s;
+  if (stray.length === 1 && ks.state === 'absent' && stray[0].o.kind === 'key-destroyed' && stray[0].side === 'local' && intentIsHead(events)
+    && stray[0].o.seq === events.length && stray[0].s === lastS && !existsSync(join(runRun, `EVENTS.s${lastS + 1}`))) stray = [];
   // With the key intact the session (MAC, G-N1) decides; a stray line is then a dropped tail or caught by the MAC.
   // Without it, a close-out line outside the view is never acted on (a crash between the local and the mirror append
   // of a close-out line also lands here: named, operator review).
