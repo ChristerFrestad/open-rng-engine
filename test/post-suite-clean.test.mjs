@@ -2,7 +2,7 @@
 // under os.tmpdir(): clean and node_modules pass; untracked, ignored, nested and changed-tracked leftovers fail.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -62,6 +62,26 @@ test('L-R10-1: run through a symlink (and a relative ../ path) the check still r
   }
   const ok = spawnSync(process.execPath, [link, '--root', ROOT], { encoding: 'utf8', timeout: 60000 });
   assert.match(ok.stdout + ok.stderr, /^post-suite clean: (0 leftover paths \(git status --porcelain --ignored --untracked-files=all; node_modules excepted\)|\d+ leftover path\(s\) after the suite)/m, 'never silent');
+});
+
+// O-R10-3 (CONTROL-RESULT-10 97230484; CoS 10:15): a dedicated TMPDIR (marker file) is judged too; the backstop
+// removes its own proof / eval-worker scratch at exit, so a child that spawns node children leaves TMPDIR empty.
+test('O-R10-3: with a dedicated TMPDIR (marker), any other entry is a leftover; no marker = not judged', () => {
+  const d = repo('tmpd'); git(d, 'rm', '-q', '--cached', 'a.txt', '.gitignore'); rmSync(join(d, 'a.txt')); rmSync(join(d, '.gitignore'));
+  const T = mkdtempSync(join(SCR, 'tmpdir-'));
+  const go = () => spawnSync(process.execPath, [TOOL, '--root', d], { encoding: 'utf8', timeout: 60000, env: { ...process.env, TMPDIR: T } });
+  let r = go(); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stdout, /dedicated TMPDIR/, 'no marker: TMPDIR not judged');
+  writeFileSync(join(T, '.rng-dedicated-tmpdir'), '');
+  r = go(); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^post-suite clean: 0 leftover paths/m); assert.match(r.stdout, /dedicated TMPDIR .*: 0 leftover entries$/m);
+  mkdirSync(join(T, 'ebs-proof-abc123'));
+  r = go(); assert.equal(r.status, 1); assert.match(r.stderr, /^ {2}TMPDIR ebs-proof-abc123$/m);
+});
+test('O-R10-3: the backstop removes its proof directory at exit (a parent that spawned node children leaves TMPDIR empty)', () => {
+  const T = mkdtempSync(join(SCR, 'tmpdir-bs-'));
+  const inner = "import { spawnSync, execFileSync } from 'node:child_process'; spawnSync(process.execPath, ['-e', '0']); execFileSync(process.execPath, ['-e', '0']); const { readdirSync } = await import('node:fs'); console.log('DURING ' + readdirSync(process.env.TMPDIR).filter((n) => n.startsWith('ebs-proof-')).length);";
+  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), '--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120000, env: { ...process.env, TMPDIR: T } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^DURING 1$/m, 'the proof dir exists while the process runs');
+  assert.deepEqual(readdirSync(T), [], 'removed at exit');
 });
 
 test('O-R9-3: not a git tree fails closed', () => {

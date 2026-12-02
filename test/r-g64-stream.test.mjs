@@ -332,7 +332,7 @@ test('D22-4 + real helper: the evidence helper under the backstop counts, and it
   const plan = P.buildPlan({ runId: 'real', M: { [id]: 40 }, N: 2 });
   const stream = plan.streams[0];
   const dir = tmp('real');
-  const man = testManifest(mkdtempSync(join(tmpdir(), 'rg64-man-')));
+  const manDir = mkdtempSync(join(tmpdir(), 'rg64-man-')); const man = testManifest(manDir); // O-R10-3: removed in finally
   const spawnPart = (s, j, calls, token) => { const c = spawn(process.execPath, ['--disable-sigusr1', '--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), join(ROOT, 'verification/harness/evidence-helper.mjs'), '--run', 'real', '--stream', s.id, '--rep', s.rep, '--j', String(j), '--calls', String(calls)], { env: L.helperSpawnEnv(env(), { token, ...man }), stdio: ['ignore', 'ignore', 'inherit', 'pipe'] }); SPAWNED.set(c, token); return c; };
   try {
     const consumers = await L.wave1Consumers(stream);
@@ -343,7 +343,7 @@ test('D22-4 + real helper: the evidence helper under the backstop counts, and it
     assert.equal(st[id].outcomes, 40);
     const bad = await L.runStreamCore(plan, stream, { spawnPart, runDir: dir, consumers, expect: { src: { ...expect().src, list: expect().src.list.map(([f, s]) => [f, f === 'src/errors.ts' ? '1'.repeat(64) : s]) } }, maxAttempts: 1, grant: grantView() });
     assert.match(bad.attempts[0].void, /src\/errors\.ts as loaded differs .*D22-4/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(manDir, { recursive: true, force: true }); }
 });
 
 test('CTO int-v8 r2 (1): allowlist A4/A5 are typed checks, not wildcards', async () => {

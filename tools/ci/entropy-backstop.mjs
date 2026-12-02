@@ -11,7 +11,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, delimiter, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
-import { mkdtempSync, writeFileSync, writeSync, existsSync, realpathSync, statSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, writeSync, existsSync, realpathSync, statSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 // A25-2 (split note v1 + Addenda A-D): helper-mode manifest check and post-boot lockdown. Both modules are pure (no
@@ -711,6 +711,7 @@ function installWorkerHook() {
         // Eval workers do not run NODE_OPTIONS/--import loaders on this Node.
         // Materialise the eval source as a file worker so the preload is active.
         const dir = mkdtempSync(join(tmpdir(), 'entropy-backstop-worker-'));
+        removeAtExit(dir);
         const file = join(dir, 'eval-worker.cjs');
         writeFileSync(file, String(entry));
         filename = file;
@@ -1124,8 +1125,17 @@ function childShape(name, args) {
   return { kind: 'file', file: args[0], argv, options: o };
 }
 
+// O-R10-3 (CONTROL-RESULT-10 97230484; CoS 10:15): the backstop's own TMPDIR scratch (the per-process proof directory
+// and an eval worker's materialised file) is removed when this process exits; every proof has been checked by then
+// (sync children at return, async children at their 'exit'). Best effort: a removal error never changes the exit code.
+const atExit = [];
+function removeAtExit(dir) {
+  if (!atExit.length) process.on('exit', () => { for (const d of atExit) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
+  atExit.push(dir);
+}
+
 function newProofPath() {
-  if (proofDir === null) proofDir = mkdtempSync(join(tmpdir(), 'ebs-proof-'));
+  if (proofDir === null) { proofDir = mkdtempSync(join(tmpdir(), 'ebs-proof-')); removeAtExit(proofDir); }
   proofSeq += 1;
   return join(proofDir, `${process.pid}-${proofSeq}`);
 }
