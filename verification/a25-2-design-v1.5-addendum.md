@@ -225,6 +225,9 @@ byte-exactly, so the record is the helper's own bytes):
   relpaths, not the tree's own a25-manifest.mjs, and equal to the sha256 of the manifest bytes given to the helper);
   else <REJECT:A5> (checkA5). Test 'allowlist A4/A5 are typed'; mutants M74 (A4 takes the parent pid), M75 (A4 takes a
   non-integer), M76 (A5 skips the recompute), each killed by its exact A4-CHECK/A5-CHECK message.
+  O-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): the manifest bytes carry `root: resolve(root)` (tools/ci/a25-manifest.mjs
+  buildManifest), so an A5 digest depends on the absolute root path as well as the tree. Any digest table that quotes an
+  A5 value names the root it was built at (manifest_root); the same tree at another path gives another A5.
 - A6 proof.sigusr1_disabled: absent at 9b7a1d8; must be exactly true at int-v8 (removed only when true, any other value fails).
 - A7 spawn argv: `--disable-sigusr1` added (not output; each tree's own argv is used).
 (ii) No test-only deterministic entropy source exists on this head (verification/harness/check.mjs's LCG is synthetic
