@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { l2Check, parseArgs, TAIL, PAUSE_CAP_S, resolveEvents } from '../verification/ops/a25-8-l2-watch.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -86,7 +87,7 @@ test('L2-9: --stale-s bounds and usage', () => {
 });
 
 test('O-8: a run dir resolves to the newest EVENTS.s<n> (numeric order); the CLI watches it; no file is CANNOT', () => {
-  const root = join(dirname(fileURLToPath(import.meta.url)), '..'); const scr = join(root, 'test-scratch-a25-8-l2'); mkdirSync(scr, { recursive: true });
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..'); const scr = mkdtempSync(join(tmpdir(), 'rng-a25-8-l2-')); // CoS 04:39: scratch outside the repo root
   try {
     const d = mkdtempSync(join(scr, 'r-'));
     writeFileSync(join(d, 'EVENTS.s2'), L({ seq: 1, kind: 'hold', t_mono_ns: '1' }));

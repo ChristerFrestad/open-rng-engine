@@ -4,13 +4,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { runSession, M1_MARGIN_S } from '../verification/harness/a25-8-supervisor.mjs';
 import { decide, wake, eventsView, resumeCommand, parseArgs as wdArgs, AUTO_RESUME_CAP, MARKER, pidAlive } from '../verification/ops/a25-8-resume-watchdog.mjs';
 import { parseArgs, requestStop, requestLift, status, startOrResume } from '../verification/ops/a25-8-run.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-wd');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-wd-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const PLAN = { M: 3000, N: 2, S: 2, B: 32 };
 const run = (d, { boot = 'boot-1', hook } = {}) => { const plan = E.a8Plan(PLAN); return runSession({ plan, runDir: join(d, 'run'), mirrorDir: join(d, 'run', 'mirror'), key: E.KEY, grant: E.grantView(), expect: E.expect(), helperExpect: E.helperExpect(), consumersFor: E.consumersFor, kTests: E.K, binding: E.binding, tickMs: 20, seams: E.seams({ boot: () => boot, spawnPart: E.fakeSpawnPart(plan.run_id), hook }) }); };

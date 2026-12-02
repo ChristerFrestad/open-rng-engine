@@ -4,12 +4,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import * as TK from '../verification/harness/a25-8-tk.mjs';
 import { runSession, validateA8Plan } from '../verification/harness/a25-8-supervisor.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-tk');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-tk-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const SRC = readFileSync(join(E.ROOT, 'verification/harness/a25-8-tk.mjs'), 'utf8');
 const HARNESS_URL = new URL('../verification/harness/', import.meta.url).href;

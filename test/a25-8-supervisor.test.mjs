@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { runSession, readFinalState, splitSegments, checkSeams, restorePayload, M1_MARGIN_S } from '../verification/harness/a25-8-supervisor.mjs';
 import { verifyEvents, eventsGenesis } from '../verification/harness/a25-8-events.mjs';
 import { splitKey, macFn } from '../verification/harness/a25-8-ckpt.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-'));
 const tmp = () => mkdtempSync(join(SCR, 'r-'));
 const DRIVER = join(E.ROOT, 'test/fixtures/a25-8-sup-driver.mjs');
 const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');

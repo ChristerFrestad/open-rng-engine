@@ -4,14 +4,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { keyPath } from '../verification/harness/a25-8-key.mjs';
 import { keylessView, keyFileState, MARKER, PENDING_SIGNOFF, KEYLESS_HOLD } from '../verification/ops/a25-8-closeout.mjs';
 import { parseRun } from '../verification/calibration/wave2-calibrate.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-r6att');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-r6att-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const DRIVER = join(E.ROOT, 'test/fixtures/a25-8-cli-driver.mjs');
 const hex64 = (s) => createHash('sha256').update(`forged-${s}`).digest('hex');

@@ -5,14 +5,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync, chmodSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { evidenceRunKey, writeKeyFile, readKeyFile, destroyKeyFile, keyPath, EXIT_KEY_HELPER } from '../verification/harness/a25-8-key.mjs';
 import { splitKey } from '../verification/harness/a25-8-ckpt.mjs';
 import * as SUP from '../verification/harness/a25-8-supervisor.mjs';
 import { startOrResume } from '../verification/ops/a25-8-run.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-key');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-key-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');
 const fakeEv = (tok) => ({ token: (g) => (g && g.open ? tok : null) });

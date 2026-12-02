@@ -29,11 +29,12 @@ test('M-A: on this box the default resolves to the own cgroup, not the root file
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { prevOomWindow, SEAM_FNS } from '../verification/harness/a25-8-supervisor.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-oom');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-oom-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const DRIVER = join(E.ROOT, 'test/fixtures/a25-8-sup-driver.mjs');
 const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');

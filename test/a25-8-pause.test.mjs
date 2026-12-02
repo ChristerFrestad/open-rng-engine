@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { runSession as RUN0 } from '../verification/harness/a25-8-supervisor.mjs';
 import { reviewIntervals } from '../verification/harness/a25-8-tk.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-pause');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-pause-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const S = 1000000000n, MIN = 60n * S, H2 = 7200n * S;
 const PLAN = { M: 3000, N: 2, S: 2, B: 32, workers: 1 };

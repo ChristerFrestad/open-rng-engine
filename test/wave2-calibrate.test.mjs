@@ -74,7 +74,7 @@ test('L-R3-2: per-thread CPU (threadCpuUsage), running total persisted in the ru
   const fs = await import('node:fs'); const { join } = await import('node:path');
   const src = fs.readFileSync('verification/calibration/wave2-calibrate.mjs', 'utf8');
   assert.match(src, /process\.threadCpuUsage\(c0\)/); assert.doesNotMatch(src, /process\.cpuUsage\(/);
-  const root = join(process.cwd(), 'test-scratch-w2cal'); fs.mkdirSync(root, { recursive: true });
+  const root = fs.mkdtempSync(join((await import('node:os')).tmpdir(), 'rng-w2cal-')); // CoS 04:39: scratch outside the repo root
   try {
     const d = fs.mkdtempSync(join(root, 'm-'));
     const a = cpuMeter(d, 100); assert.equal(a.total, 0); assert.equal(a.add(60), false);
@@ -136,7 +136,7 @@ test('CoS 00:33 (6): --cap-core-h is enforced by the meter; default 10, hard max
   const src = readFileSync('verification/calibration/wave2-calibrate.mjs', 'utf8');
   assert.match(src, /cpuMeter\(runDir, budget_core_s\)/); assert.match(src, /budget_core_s, cap_core_h \}/);
   const fs = await import('node:fs'); const { join } = await import('node:path');
-  const root = join(process.cwd(), 'test-scratch-w2cap'); fs.mkdirSync(root, { recursive: true });
+  const root = fs.mkdtempSync(join((await import('node:os')).tmpdir(), 'rng-w2cap-')); // CoS 04:39: scratch outside the repo root
   try {
     const d = fs.mkdtempSync(join(root, 'c-')); const { budget_core_s } = W.parseCap(['--cap-core-h', '2']);
     const m = W.cpuMeter(d, budget_core_s); assert.equal(m.add(7199), false); assert.equal(m.add(1), true);
@@ -144,7 +144,7 @@ test('CoS 00:33 (6): --cap-core-h is enforced by the meter; default 10, hard max
     assert.equal(W.cpuMeter(d, W.parseCap([]).budget_core_s).over(), false, 'the same total under the default cap is not over');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
   // end to end: the CLI with a valid release but a cap above 60 exits 2 without work
-  const tmp = fs.mkdtempSync(join(process.cwd(), 'test-scratch-w2cli-')); try {
+  const tmp = fs.mkdtempSync(join((await import('node:os')).tmpdir(), 'rng-w2cli-')); try {
     const f = join(tmp, 'rel.txt'); fs.writeFileSync(f, rel);
     const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs', '--after-control', f, '--cap-core-h', '61', '--run-dir', join(tmp, 'rd')], { encoding: 'utf8', timeout: 30000 });
     assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /cap-core-h 61/); assert.equal(fs.existsSync(join(tmp, 'rd')), false, 'no run dir: refused before any work');

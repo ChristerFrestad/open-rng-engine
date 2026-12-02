@@ -7,13 +7,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import * as E from './fixtures/a25-8-sup-env.mjs';
 import { readFinalState } from '../verification/harness/a25-8-supervisor.mjs';
 import { stopDecision, DISCARD_CAP } from '../verification/harness/a25-8-stop-decision.mjs';
 import { CASES, J2, T_CAUSE_INADMISSIBLE, T_CAUSE_ADMISSIBLE, injectCase } from './hooks/a25-8-inject.mjs';
 
-const SCR = join(E.ROOT, 'test-scratch-a25-8-inj');
-mkdirSync(SCR, { recursive: true });
+// CoS 04:39: test scratch lives in a per-file mkdtemp under os.tmpdir(), never under the repo root (B8 walk race, r8-npmtest-1)
+const SCR = mkdtempSync(join(tmpdir(), 'rng-a25-8-inj-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const DRIVER = join(E.ROOT, 'test/fixtures/a25-8-sup-driver.mjs');
 const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');
