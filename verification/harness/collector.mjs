@@ -21,6 +21,13 @@ function backstopEvidence() {
   const ev = desc && !desc.writable && !desc.configurable && desc.value && desc.value.evidence;
   return ev && typeof ev.active === 'function' && typeof ev.stamp === 'function' && typeof ev.stamped === 'function' ? ev : null;
 }
+// R11 (CoS 11:13 item 1): the backstop's keep/release of an async node child's proof dir, as the backstop's own
+// functions (the caller's frame is what keepChildProof checks against its reader list); null without the preload.
+export function proofDirs() {
+  const desc = Object.getOwnPropertyDescriptor(globalThis, MARK);
+  const ev = desc && !desc.writable && !desc.configurable && desc.value && desc.value.evidence;
+  return ev && typeof ev.keepChildProof === 'function' && typeof ev.releaseChildProof === 'function' ? Object.freeze({ keep: ev.keepChildProof, release: ev.releaseChildProof }) : null;
+}
 export function collectCounted(kTest, call, n, source) {
   const ev = backstopEvidence();
   if (!ev) throw new Error('collector refused: no entropy-backstop preload proof (G-54)');

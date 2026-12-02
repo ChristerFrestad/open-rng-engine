@@ -681,17 +681,23 @@ test('L-SEC-2 (int-v8): with a header-bound manifest, a helper proof without sig
 });
 test('A25-1: the proof is written by the preload itself: child pid, preload sha256 and the spawn token (probe)', () => {
   const tok = 'grant-9@probe#00ff';
+  // R11 (CoS 11:13 item 2): read while the child is ALIVE (it prints 'up' after its preload wrote the proof, then waits
+  // on stdin); the parent removes the dir at the child's exit, so after 'close' the dir must be gone.
   const got = preloadedProbe([
     "import { spawn } from 'node:child_process';",
+    "import { existsSync } from 'node:fs';",
+    "import { dirname } from 'node:path';",
     "const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;",
-    `const c = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', env: { ...process.env, ENTROPY_BACKSTOP_GRANT: '${tok}' } });`,
+    `const c = spawn(process.execPath, ['-e', "process.stdout.write('up'); process.stdin.resume()"], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ENTROPY_BACKSTOP_GRANT: '${tok}' } });`,
     "const t0 = Date.now();",
-    "c.on('close', () => { const p = ev.childProof(c); process.stdout.write(JSON.stringify({ p, pid: c.pid, fresh: p && p.mtime_ms >= t0 - 20, pp: ev.childProofPath(c), other: [ev.childProof({}), ev.childProof(null), ev.token({ grant: 1 }), ev.spawnToken({ grant: 1 }), ev.childProofPath({}), ev.childProofPath(null)] })); });",
+    "c.stdout.once('data', () => { const p = ev.childProof(c); const rec = { p, pid: c.pid, fresh: p && p.mtime_ms >= t0 - 20, pp: ev.childProofPath(c), other: [ev.childProof({}), ev.childProof(null), ev.token({ grant: 1 }), ev.spawnToken({ grant: 1 }), ev.childProofPath({}), ev.childProofPath(null)] };",
+    "  c.once('close', () => { rec.gone = typeof rec.pp === 'string' && !existsSync(dirname(rec.pp)); process.stdout.write(JSON.stringify(rec)); }); c.stdin.end(); });",
   ].join('\n'));
   assert.equal(got.p.pid, got.pid); assert.equal(got.p.preload_sha256, BS_SHA); assert.equal(got.p.token, tok); assert.equal(got.fresh, true);
   assert.equal(got.p.sigusr1_disabled, false); // a child started without --disable-sigusr1 says so in its proof (int-v8)
   assert.deepEqual(got.other, [null, null, null, null, null, null]);
   assert.match(String(got.pp), /\/ebs-proof-[^/]+\/\d+-\d+$/, 'N-PV-1: childProofPath is the hook proof path of this child');
+  assert.equal(got.gone, true, 'R11: the proof dir is removed by the parent after the child exits');
 });
 test('A25-1: a helper is spawned only as exactly --disable-sigusr1 --import <bound backstop> <helper> <args>, without NODE_OPTIONS', () => {
   const plan = P.buildPlan({ runId: 'a', M: { [A25_1_ID]: 2 }, N: 1 });

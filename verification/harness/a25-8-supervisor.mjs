@@ -24,7 +24,7 @@ import { encodeCkpt, decodeCkpt, checkBinding, checkSlice, CkptError, splitKey, 
 import { makeIo, pairIo, IoError } from './a25-8-io.mjs';
 import { Sha256 } from './sha256-resumable.mjs';
 import { FrameReader, FRAME, codecFor } from './stream-frames.mjs';
-import { outcomeShapeError } from './collector.mjs';
+import { outcomeShapeError, proofDirs } from './collector.mjs';
 import { expectedWalks } from './run-plan.mjs';
 
 export const SEAM_FNS = Object.freeze(['readBootId', 'readBtime', 'monoNs', 'wallMs', 'fsync', 'spawnPart', 'oomKillDelta', 'oomKillCount', 'rss', 'heap']);
@@ -823,6 +823,9 @@ function spawnSegment(ctx, p, seg, c) {
   let walIo = null;
   if (wal) walIo = pairIo(io.openAppend(L.walFile(L.wal, p.s.id, p.j, seg, ctx.session)), io.openAppend(L.walFile(L.mwal, p.s.id, p.j, seg, ctx.session)));
   const child = seams.spawnPart(p.s, p.j, calls, token, { seg, from, session: ctx.session });
+  // R11 (CoS 11:13 item 1): the proof is read after 'close' (grant.proof below): keep its dir now, release it in a
+  // finally around the close-handler body (pass, void, HOLD, binding halt, throw).
+  const PD = proofDirs(); PD?.keep(child);
   const t0 = mono();
   const l = { p, child, seg, wal, lastMono: t0, spawnMono: t0, timedOut: false, token };
   ctx.live.set(p.key, l);
@@ -902,7 +905,7 @@ function spawnSegment(ctx, p, seg, c) {
       if (voidWhy) child.kill('SIGKILL');
     });
     child.on('error', (e) => fail(`spawn error ${e.message}`));
-    child.on('close', (code, signal) => {
+    const onClose = (code, signal) => {
       const clean = code === 0 && !signal;
       if (clean && !voidWhy) { try { reader.end(); } catch (e) { fail(e.message); } } // a killed helper may leave a partial frame
       lostStaged = sFill / p.s.outcome_bytes;
@@ -957,7 +960,8 @@ function spawnSegment(ctx, p, seg, c) {
       ctx.discards.set(p.s.id, (ctx.discards.get(p.s.id) ?? 0) + 1);
       p.inflight = wal ? { seg, journaled: wal.next, prevTag: wal.prevTag, batch: wal.batch } : null;
       return done('stopped'); // never automatic: the part continues only in a new session (e2 N1)
-    });
+    };
+    child.on('close', (code, signal) => { try { onClose(code, signal); } finally { PD?.release(child); } });
   });
 }
 

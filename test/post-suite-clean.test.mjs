@@ -76,12 +76,20 @@ test('O-R10-3: with a dedicated TMPDIR (marker), any other entry is a leftover; 
   mkdirSync(join(T, 'ebs-proof-abc123'));
   r = go(); assert.equal(r.status, 1); assert.match(r.stderr, /^ {2}TMPDIR ebs-proof-abc123$/m);
 });
-test('O-R10-3: the backstop removes its proof directory at exit (a parent that spawned node children leaves TMPDIR empty)', () => {
+// R11 layout (CoS 10:53 / 11:08 / 11:13): one proof dir per node child, ebs-proof-<pid>-<starttime>-*; a sync child's dir
+// is removed when the call returns, an async child's at its 'exit'; nothing is left at the parent's exit.
+test('O-R10-3: the backstop removes its proof directories (per child: sync at return, async at exit; a parent that spawned node children leaves TMPDIR empty)', () => {
   const T = mkdtempSync(join(SCR, 'tmpdir-bs-'));
-  const inner = "import { spawnSync, execFileSync } from 'node:child_process'; spawnSync(process.execPath, ['-e', '0']); execFileSync(process.execPath, ['-e', '0']); const { readdirSync } = await import('node:fs'); console.log('DURING ' + readdirSync(process.env.TMPDIR).filter((n) => n.startsWith('ebs-proof-')).length);";
+  const inner = "import { spawn, spawnSync, execFileSync } from 'node:child_process'; const { readdirSync } = await import('node:fs'); const n = () => readdirSync(process.env.TMPDIR).filter((x) => x.startsWith('ebs-proof-' + process.pid + '-')).length;"
+    + " spawnSync(process.execPath, ['-e', '0']); execFileSync(process.execPath, ['-e', '0']); console.log('AFTER-SYNC ' + n());"
+    + " const c = spawn(process.execPath, ['-e', \"process.stdout.write('up'); process.stdin.resume()\"], { stdio: ['pipe', 'pipe', 'ignore'] });"
+    + " c.stdout.once('data', () => { console.log('LIVE ' + n()); c.once('close', () => console.log('AFTER-ASYNC ' + n())); c.stdin.end(); });";
   const r = spawnSync(process.execPath, ['--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), '--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120000, env: { ...process.env, TMPDIR: T } });
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^DURING 1$/m, 'the proof dir exists while the process runs');
-  assert.deepEqual(readdirSync(T), [], 'removed at exit');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^AFTER-SYNC 0$/m, 'each sync child\'s proof dir is removed when the call returns');
+  assert.match(r.stdout, /^LIVE 1$/m, 'a live async child has its own proof dir, named after the owner pid');
+  assert.match(r.stdout, /^AFTER-ASYNC 0$/m, 'an async child\'s proof dir is removed at its exit');
+  assert.deepEqual(readdirSync(T), [], 'nothing left at exit');
 });
 
 test('O-R9-3: not a git tree fails closed', () => {

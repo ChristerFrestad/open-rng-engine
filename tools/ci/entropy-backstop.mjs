@@ -11,7 +11,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, delimiter, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
-import { mkdtempSync, writeFileSync, writeSync, existsSync, realpathSync, statSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, writeSync, existsSync, realpathSync, statSync, readFileSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 // A25-2 (split note v1 + Addenda A-D): helper-mode manifest check and post-boot lockdown. Both modules are pure (no
@@ -973,7 +973,6 @@ export function childPreloadProofPath(child) {
   const p = child !== null && typeof child === 'object' ? childProofs.get(child) : undefined;
   return typeof p === 'string' ? p : null;
 }
-let proofDir = null;
 let proofSeq = 0;
 export const proofFailures = [];
 
@@ -1128,16 +1127,95 @@ function childShape(name, args) {
 // O-R10-3 (CONTROL-RESULT-10 97230484; CoS 10:15): the backstop's own TMPDIR scratch (the per-process proof directory
 // and an eval worker's materialised file) is removed when this process exits; every proof has been checked by then
 // (sync children at return, async children at their 'exit'). Best effort: a removal error never changes the exit code.
+// R11 (CoS 10:53 / 11:08): this at-exit removal is now only the FALLBACK for proof dirs; see newProofPath below.
 const atExit = [];
+let atExitHooked = false;
 function removeAtExit(dir) {
-  if (!atExit.length) process.on('exit', () => { for (const d of atExit) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
+  if (!atExitHooked) atExitHooked = true, process.on('exit', () => { for (const d of atExit) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
   atExit.push(dir);
 }
 
+// R11 proof dirs (CoS 10:53, option 2): every node child gets its OWN proof dir (<tmpdir>/ebs-proof-*/<pid>-<seq>, the
+// layout N-PV-1 binds), so the parent can remove it once the child is done. Sync children: removed in a finally path
+// whatever way the child ended (exit, timeout, signal, throw). The at-exit removal stays as the fallback.
+// Async children (CoS 11:08, option (a) keep-and-release): removed at the child's 'exit' (after the proof check), unless
+// the child was KEPT at spawn by one of the proof readers (KEEP_READERS: they read the proof from disk after the child
+// closed: stream-launcher st.finish, a25-2-launcher-shape N-PV-1 proofViewsEqual); a reader releases (removes) it in a
+// finally after its proof check. A kept dir never released is removed by the at-exit fallback. A spawn that throws has
+// its dir removed at once; no 'error' listener is added (it would swallow a spawn error the caller must see), so a child
+// that never started and never emits 'exit' is left to the at-exit fallback.
+const keptProofs = new WeakSet();
+// CoS 11:13 item 1: the A25-8 supervisor (a25-8-supervisor.mjs runPart, 'close') is the third reader. CoS 11:23: the list
+// is enforced statically (test 'R11 keep-list'), not at runtime.
+export const KEEP_READERS = Object.freeze(['/verification/harness/stream-launcher.mjs', '/tools/ci/a25-2-launcher-shape.mjs', '/verification/harness/a25-8-supervisor.mjs']);
+// Marks an async node child's proof dir kept (not removed at its 'exit'), synchronously right after the spawn (before
+// 'exit' can fire). true when kept; false for an unknown child. CoS 11:23 (option A): no runtime caller check (keep only
+// delays deletion, it never forges or alters a proof); the repo test 'R11 keep-list' asserts that only the KEEP_READERS
+// call keep/release (the supervisor through the collector accessor proofDirs), and post-suite-clean catches any leak.
+export function keepChildProof(child) {
+  const p = child !== null && typeof child === 'object' ? childProofs.get(child) : undefined;
+  if (typeof p !== 'string' || !existsSync(dirname(p))) return false;
+  keptProofs.add(child);
+  return true;
+}
+// The reader is done with this child's proof (pass, void, HOLD or throw): remove its dir now. Idempotent.
+export function releaseChildProof(child) {
+  const p = child !== null && typeof child === 'object' ? childProofs.get(child) : undefined;
+  if (typeof p !== 'string') return false;
+  keptProofs.delete(child);
+  removeProofDir(p);
+  return true;
+}
+// CoS 11:13 item 3: a proof dir names its owner (this process): ebs-proof-<pid>-<starttime>-XXXXXX, starttime =
+// /proc/<pid>/stat field 22 (clock ticks since boot; defeats pid reuse). A parent SIGKILLed while a child runs never
+// removes its dir; the next backstop start in the same TMPDIR sweeps it (sweepProofDirs). N-PV-1's path check
+// (<tmpdir>/ebs-proof-*/<pid>-<seq>) is unchanged. Without a readable starttime the name carries 'x' and is never swept.
+const PROOF_DIR_RE = /^ebs-proof-(\d+)-(\d+)-[A-Za-z0-9]{6}$/;
+function procStartTime(pid) {
+  try {
+    const st = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const v = st.slice(st.lastIndexOf(')') + 2).split(' ')[19]; // fields 3.. after "pid (comm) "; field 22 = index 19
+    return /^\d+$/.test(v ?? '') ? v : null;
+  } catch { return null; }
+}
+const OWN_START = procStartTime(process.pid) ?? 'x';
+// dead (ESRCH) or a different process under the same pid (starttime differs); EPERM or an unreadable starttime: alive
+function proofOwnerGone(pid, start) {
+  try { process.kill(pid, 0); } catch (e) { return !!e && e.code === 'ESRCH'; }
+  const now = procStartTime(pid);
+  return now !== null && now !== start;
+}
+// Removes only real directories (lstat: a symlink is never followed nor removed) named ebs-proof-<pid>-<start>-XXXXXX,
+// owned by this uid, directly in `dir` (this backstop's own TMPDIR), whose owner is gone. Other names are never touched.
+export function sweepProofDirs(dir = tmpdir()) {
+  const removed = [];
+  let names;
+  try { names = readdirSync(dir); } catch { return removed; }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  for (const n of names) {
+    const m = PROOF_DIR_RE.exec(n);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || (pid === process.pid && m[2] === OWN_START)) continue;
+    const p = join(dir, n);
+    let st;
+    try { st = lstatSync(p); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isDirectory() || (uid !== null && st.uid !== uid)) continue;
+    if (!proofOwnerGone(pid, m[2])) continue;
+    try { rmSync(p, { recursive: true, force: true }); removed.push(n); } catch { /* best effort */ }
+  }
+  return removed;
+}
 function newProofPath() {
-  if (proofDir === null) { proofDir = mkdtempSync(join(tmpdir(), 'ebs-proof-')); removeAtExit(proofDir); }
+  const dir = mkdtempSync(join(tmpdir(), `ebs-proof-${process.pid}-${OWN_START}-`));
+  removeAtExit(dir);
   proofSeq += 1;
-  return join(proofDir, `${process.pid}-${proofSeq}`);
+  return join(dir, `${process.pid}-${proofSeq}`);
+}
+function removeProofDir(proof) {
+  const dir = dirname(proof);
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort: the at-exit fallback retries */ }
+  const i = atExit.indexOf(dir); if (i !== -1 && !existsSync(dir)) atExit.splice(i, 1);
 }
 
 function checkProof(path, label) {
@@ -1258,20 +1336,28 @@ function installChildProcessHook() {
       const { args: mapped, proof } = mapChildArgs(args, name);
       if (!proof) return orig.apply(this, mapped);
       if (sync) {
-        let r, err = null;
-        try { r = orig.apply(this, mapped); } catch (e) { err = e; }
-        // L-R10-2 / FLAKE-MA17-1 (CoS 10:15): a child KILLED (timeout or any signal) before its preload wrote the proof
-        // never ran user code to completion; report that kill first (the caller's own result: r.error ETIMEDOUT /
-        // r.signal, or execFileSync's thrown error), not as a proof failure. Still fail loud: status is null, nothing
-        // succeeded. A child that EXITED without the proof is still the fail-closed proof failure below.
-        if (!existsSync(proof) && (childKilled(err) || childKilled(r))) { if (err) throw err; return r; }
-        if (!checkProof(proof, `${name} ${String(args[0]).slice(0, 80)}`)) throw new NativeError(`entropy-backstop: node child did not prove the backstop is loaded (${name})`);
-        if (err) throw err;
-        return r;
+        try {
+          let r, err = null;
+          try { r = orig.apply(this, mapped); } catch (e) { err = e; }
+          // L-R10-2 / FLAKE-MA17-1 (CoS 10:15): a child KILLED (timeout or any signal) before its preload wrote the proof
+          // never ran user code to completion; report that kill first (the caller's own result: r.error ETIMEDOUT /
+          // r.signal, or execFileSync's thrown error), not as a proof failure. Still fail loud: status is null, nothing
+          // succeeded. A child that EXITED without the proof is still the fail-closed proof failure below.
+          if (!existsSync(proof) && (childKilled(err) || childKilled(r))) { if (err) throw err; return r; }
+          if (!checkProof(proof, `${name} ${String(args[0]).slice(0, 80)}`)) throw new NativeError(`entropy-backstop: node child did not prove the backstop is loaded (${name})`);
+          if (err) throw err;
+          return r;
+        } finally { removeProofDir(proof); }
       }
-      const child = orig.apply(this, mapped);
+      let child;
+      try { child = orig.apply(this, mapped); } catch (e) { removeProofDir(proof); throw e; }
       if (child && typeof child === 'object') childProofs.set(child, proof);
-      if (child && typeof child.once === 'function') child.once('exit', () => checkProof(proof, `${name} ${String(args[0]).slice(0, 80)}`));
+      if (child && typeof child.once === 'function') {
+        child.once('exit', () => {
+          checkProof(proof, `${name} ${String(args[0]).slice(0, 80)}`);
+          if (!keptProofs.has(child)) removeProofDir(proof);
+        });
+      }
       return child;
     };
     hooked._backstopChild = true;
@@ -1294,6 +1380,8 @@ export function install(opts = {}) {
   installChildProcessHook();
   installBindingGuard();
   writeProof();
+  // CoS 11:13 item 3: sweep proof dirs of dead owners in this TMPDIR (not in helper mode: a helper spawns nothing)
+  if (!HELPER_MODE) { try { sweepProofDirs(); } catch { /* best effort: never changes the backstop's behaviour */ } }
   const crypto = require('node:crypto');
   const targets = collectTargets(crypto);
   const seenFn = new WeakMap();
@@ -1367,7 +1455,7 @@ export function install(opts = {}) {
     nodeVersion: BACKSTOP_NODE_VERSION,
     randomUUIDv7Present: RANDOMUUIDV7_PRESENT,
     helper: Object.freeze({ state: helperState(), assertNoGateLeak: helperAssertNoGateLeak, counts: helperCounts, loaded: () => HELPER_LOADED() }),
-    evidence: Object.freeze({ open: openEvidenceGrant, launch: launchEvidenceTool, launchStream: launchEvidenceToolStream, close: closeEvidenceGrant, active: evidenceGrantActive, token: evidenceGrantToken, spawnToken: evidenceSpawnToken, childProof: childPreloadProof, childProofPath: childPreloadProofPath, stamp: stampEvidenceResult, stamped: evidenceStamp, report: reportEvidenceResult }),
+    evidence: Object.freeze({ open: openEvidenceGrant, launch: launchEvidenceTool, launchStream: launchEvidenceToolStream, close: closeEvidenceGrant, active: evidenceGrantActive, token: evidenceGrantToken, spawnToken: evidenceSpawnToken, childProof: childPreloadProof, childProofPath: childPreloadProofPath, keepChildProof, releaseChildProof, stamp: stampEvidenceResult, stamped: evidenceStamp, report: reportEvidenceResult }),
   };
   Object.defineProperty(marker, 'wrappers', { value: wrappers, writable: false, configurable: false, enumerable: true });
   Object.defineProperty(marker, 'counters', { value: counters, writable: false, configurable: false, enumerable: true });

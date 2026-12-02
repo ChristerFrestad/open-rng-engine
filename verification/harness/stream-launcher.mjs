@@ -109,6 +109,8 @@ function partReader(ctx, j) {
 }
 
 // ---------------- one stream: attempts until one counts (integrity voids only) ----------------
+// R11 (CoS 11:08): the backstop's keep/release of a part's proof dir (null in a bare parent: nothing to keep).
+const PROOF_DIRS = () => { const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')]?.evidence; return ev && typeof ev.keepChildProof === 'function' ? ev : null; };
 export async function runStreamCore(plan, stream, opts) {
   const { spawnPart, runDir, consumers = { fixed: [], seq: [] }, expect, maxAttempts = 3, kTests = loadKTests(), grant, manifestSha256 = null } = opts;
   // A25-1: every part runs inside a live evidence grant: { base, live(), next(), proof(child) }. next() gives each
@@ -144,6 +146,7 @@ export async function runStreamCore(plan, stream, opts) {
         if (typeof token !== 'string' || !token.startsWith(`${grant.base}#`) || token.length <= grant.base.length + 1 || usedTokens.has(token)) throw new Error('spawn token is not fresh (A25-1)');
         usedTokens.add(token); st.token = token; st.spawnedAt = Date.now();
         child = spawnPart(stream, st.j, stream.parts[st.j], token); st.child = child;
+        PROOF_DIRS()?.keepChildProof(child); // R11 (CoS 11:08): this reader reads the proof after close; released below
       } catch (e) { st.void = `part ${st.j}: spawn refused: ${e.message}`; noteVoid(st); return done(); }
       kids.push({ child, st });
       child.stdio[3].on('data', (chunk) => {
@@ -155,8 +158,11 @@ export async function runStreamCore(plan, stream, opts) {
         if (st.void) { noteVoid(st); killedBy ??= st.void; for (const k of kids) if (k.st.H !== null || k.st === st) k.child.kill('SIGKILL'); }
       });
       child.on('close', (code, signal) => {
-        if (!st.void && killedBy !== null && signal === 'SIGKILL') st.void = `part ${st.j}: killed after ${killedBy}`;
-        st.finish(code, signal); noteVoid(st); done();
+        // R11 (CoS 11:08): the kept proof dir is released after the proof check on every path (pass, void, throw).
+        try {
+          if (!st.void && killedBy !== null && signal === 'SIGKILL') st.void = `part ${st.j}: killed after ${killedBy}`;
+          st.finish(code, signal); noteVoid(st);
+        } finally { PROOF_DIRS()?.releaseChildProof(child); done(); }
       });
       child.on('error', (e) => { st.void ??= `part ${st.j}: ${e.message}`; });
     })));
