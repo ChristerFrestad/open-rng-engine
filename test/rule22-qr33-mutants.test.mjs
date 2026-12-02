@@ -7,10 +7,13 @@ import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toolsCiCopy } from './fixtures/tools-ci-copy.mjs';
 import { qr33Hit, qr33RunRed, qr33RunGreen, QR33_BOUNDARY_GREEN } from '../tools/ci/rule22-exports-map.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const TOOL = join(ROOT, 'tools/ci/rule22-exports-map.mjs');
+// L-R8-2 (CoS 05:52): mutants are written into a temp copy of tools/ci, not the repo tree
+const CI = toolsCiCopy(ROOT, 'qr33').ci;
 
 const MUTANTS = [
   ['QM-1 whole-segment run check dropped', '    if (segmentRunMatchesTerm(segs, t)) return t; // whole consecutive segments, never the joined name\n', '', /qr33-run-red-0/],
@@ -33,7 +36,7 @@ for (const [label, from, to, killer] of MUTANTS) {
   test(`QR-33 mutant ${label} is killed by rule22 --self-test`, () => {
     const src = readFileSync(TOOL, 'utf8');
     assert.equal(src.split(from).length - 1, 1, `anchor must occur once: ${label}`);
-    const file = join(ROOT, 'tools/ci', `_scratch-qr33-${label.slice(0, 4).replace(/[^A-Za-z0-9]/g, '')}.mjs`);
+    const file = join(CI, `_scratch-qr33-${label.slice(0, 4).replace(/[^A-Za-z0-9]/g, '')}.mjs`);
     try {
       writeFileSync(file, src.replace(from, () => to));
       const r = spawnSync(process.execPath, [file, '--self-test'], { encoding: 'utf8', timeout: 120_000, cwd: ROOT });

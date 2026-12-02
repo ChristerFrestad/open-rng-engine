@@ -7,10 +7,13 @@ import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { runChecked as runCheckedLib } from './run-checked-lib.mjs';
+import { toolsCiCopy } from './fixtures/tools-ci-copy.mjs';
 import { N19_OPT_OUT_ENV } from '../tools/ci/import-allowlist.mjs';
 import { scanTree, scanFile, writeFixture, BAD, BAD_PATH, BAD_EXTRA, GUARD_OK, selfTest, strip, entropyTriggers, READ_NAME_ALLOW, BAD_REASON, SELF_TEST_EXTRA_CASES, GLOBALTHIS_MEMBERS_ALLOWED, PROCESS_MEMBERS_ALLOWED, COMPUTED_LITERAL_KEYS_ALLOWED, REFLECTIVE_BASES } from '../tools/ci/import-allowlist.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
+// L-R8-2 (CoS 05:52): M-167 mutants are written into a temp copy of tools/ci, not the repo tree (created on first use)
+let CI_COPY = null; const ciCopy = () => (CI_COPY ??= toolsCiCopy(ROOT, 'm167')).ci;
 const EXPECT = {
   'namespace-import': 'namespace-import', 'default-import': 'default-import', 'require-crypto': 'require-crypto',
   'dynamic-import': 'dynamic-import', 'process-binding': 'process-binding', 'process-getBuiltinModule': 'process-binding',
@@ -464,7 +467,7 @@ function m167Mutant(name, mutate, reason) {
   assert.match(src, reason);
   const mutated = mutate(src);
   assert.notEqual(mutated, src, `${name}: mutation did not apply`);
-  const file = join(ROOT, 'tools/ci', `_scratch-m167-${name}.mjs`);
+  const file = join(ciCopy(), `_scratch-m167-${name}.mjs`);
   try {
     writeFileSync(file, mutated);
     const r = runChecked(`M-167 ${name}`, [file, '--self-test'], { env: { ...process.env, [N19_OPT_OUT_ENV]: '1' } });
