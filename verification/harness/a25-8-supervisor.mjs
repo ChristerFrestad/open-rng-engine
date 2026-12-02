@@ -583,13 +583,26 @@ function loadGen(ctx, p, line) {
   if (d.header.gen !== line.gen || d.header.k !== line.k) throw new CkptError(96, 'journal-gen-k');
   return { header: d.header, blobs: d.blobs, line };
 }
+// SUP93 (CoS 03:01): the WAL genesis anchor of segment seg >= 1 is the tag of the FIRST journaled generation at the
+// segment's start k = segEnds[seg-1] (a MAC-chained JOURNAL line), not the part's current genTag. A gen-1 fallback
+// re-commits that boundary as a new generation with a new tag (fresh session, fresh iv); WAL of the next segment that was
+// written before the crash is anchored to the original generation and must still verify, and every later spawn of the
+// segment uses the same anchor, so all WAL files of one segment share one genesis. Without a fallback there is one line
+// per k and this equals p.genTag. jr.lines is the session-start snapshot; a line appended in this session is only the
+// first for its k when the snapshot has none, and then p.genTag is that line's tag. seg 0 keeps the gen0 anchor.
+function walGenTag(ctx, p, seg) {
+  if (seg === 0) return ctx.mac(Buffer.from(`A25-8 gen0\0${ctx.plan.run_id}\0${p.s.id}\0${p.j}`, 'utf8'));
+  const k = p.segEnds[seg - 1];
+  const first = ctx.jr.byPart(p.key).find((l) => l.k === k);
+  return first ? hexb(first.ckpt_tag) : p.genTag;
+}
 // Verify every WAL file of (part, seg) in session order: local and mirror chains, common prefix only, torn tail logged,
 // head check against the last MACed hb head (W4). Ingest the records after p.ingested. Returns { journaled, prevTag, batch }.
 function replaySegment(ctx, p, seg) {
   const { io, L, mac, plan, emit } = ctx;
   const B = plan.wal_batch_outcomes[p.s.id];
   const files = io.list(L.wal).filter((f) => f.startsWith(`${p.s.id}.p${p.j}.s${seg}.e`)).sort((a, b) => Number(a.split('.e').at(-1).slice(0, -4)) - Number(b.split('.e').at(-1).slice(0, -4)));
-  let prev = genesisTag(mac, { run_id: run16(plan.run_id), part: p.j, seg, gen_tag: p.genTag, plan_digest: hexb(plan.plan_digest) });
+  let prev = genesisTag(mac, { run_id: run16(plan.run_id), part: p.j, seg, gen_tag: walGenTag(ctx, p, seg), plan_digest: hexb(plan.plan_digest) });
   let journaled = 0, batch = 0;
   for (const f of files) {
     const expect = { run_id: run16(plan.run_id), part: p.j, seg, B, outcome_bytes: p.s.outcome_bytes, seg_outcomes: p.segs[seg], genesis: prev, start_batch: batch, start_idx: journaled };
@@ -800,7 +813,7 @@ function spawnSegment(ctx, p, seg, c) {
   const prevSpawn = c > 0 ? (ctx.ls.spawns.get(p.key) ?? null) : null;
   const wal = plan.wal ? {
     run_id: run16(plan.run_id), part: p.j, seg, session: ctx.session, batch: c / B, next: c, outcome_bytes: p.s.outcome_bytes, expectCount: Math.min(B, segLen - c),
-    prevTag: c > 0 ? p.inflight.prevTag : genesisTag(mac, { run_id: run16(plan.run_id), part: p.j, seg, gen_tag: p.genTag, plan_digest: hexb(plan.plan_digest) }),
+    prevTag: c > 0 ? p.inflight.prevTag : genesisTag(mac, { run_id: run16(plan.run_id), part: p.j, seg, gen_tag: walGenTag(ctx, p, seg), plan_digest: hexb(plan.plan_digest) }),
   } : null;
   let walIo = null;
   if (wal) walIo = pairIo(io.openAppend(L.walFile(L.wal, p.s.id, p.j, seg, ctx.session)), io.openAppend(L.walFile(L.mwal, p.s.id, p.j, seg, ctx.session)));

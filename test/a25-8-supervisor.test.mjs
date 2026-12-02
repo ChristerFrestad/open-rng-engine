@@ -106,6 +106,56 @@ test('A25-8 checkpoint: a corrupt latest generation falls back to gen-1 + WAL re
   assert.equal(snap(await final(r.runDir)), ref.st);
 });
 
+// SUP93 (CoS 03:01, FLAKE-SUP93.md): the test above only hits this shape when part 0 has journaled WAL batches of its
+// next segment at the kill (about 1 in 60 under load). Here the kill is pinned to part 0's own hooks, so the shape is
+// deterministic: 16 batches per segment (500 outcomes, B 32), kill after the fsync of seg 2 batch 2.
+const P0 = 'S01/0';
+const corruptLatest = (r) => { for (const dir of ['run', 'mirror']) {
+  const cdir = join(r.runDir, dir, 'ckpt'); const last = readdirSync(cdir).filter((f) => f.startsWith('S01.p0.')).sort().at(-1);
+  const buf = readFileSync(join(cdir, last)); buf[buf.length - 40] ^= 1; writeFileSync(join(cdir, last), buf); } };
+test('SUP93 a: gen-1 fallback with WAL of the next segment already journaled completes byte-identical (not HOLD mac)', async () => {
+  const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 16 + 16 + 3 } });
+  assert.equal(a.signal, 'SIGKILL');
+  assert.ok(readFileSync(join(r.runDir, 'run', 'wal', 'S01.p0.s2.e1.wal')).length > 0, 'seg 2 has journaled WAL at the kill');
+  corruptLatest(r); r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(b.out?.status, 'complete', b.stderr + JSON.stringify(b.out));
+  const ev = events(r.runDir);
+  assert.ok(ev.some((o) => o.kind === 'gen-fallback' && o.part === 0 && o.gen === 2));
+  assert.ok(ev.some((o) => o.kind === 'commit' && o.part === 0 && o.seg === 1 && o.gen === 3), 'seg 1 re-committed as gen 3');
+  assert.equal(snap(await final(r.runDir)), ref.st);
+});
+test('SUP93 b: after a fallback re-commit, a later resume (no new corruption) replays every WAL file of the segment', async () => {
+  const ref = reference(); if (!ref.st) ref.st = snap(await final(ref.r.runDir));
+  const r = newRun();
+  const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 16 + 16 + 3 } });
+  assert.equal(a.signal, 'SIGKILL');
+  corruptLatest(r); r.reboot('boot-2');
+  const b = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 2 } }); // seg 2 batches 3, 4 in session 2
+  assert.equal(b.signal, 'SIGKILL', b.stderr + JSON.stringify(b.out));
+  assert.ok(readFileSync(join(r.runDir, 'run', 'wal', 'S01.p0.s2.e2.wal')).length > 0, 'session 2 continued seg 2 in a second WAL file');
+  r.reboot('boot-3');
+  const c = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN });
+  assert.equal(c.out?.status, 'complete', c.stderr + JSON.stringify(c.out));
+  assert.equal(snap(await final(r.runDir)), ref.st);
+});
+test('SUP93 c: the WAL genesis anchor is the first journaled generation at the segment start, in every WAL file', async () => {
+  const r = newRun();
+  drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 16 + 16 + 3 } });
+  corruptLatest(r); r.reboot('boot-2');
+  drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'after-fsync', part: P0, n: 2 } });
+  const mac = macFn(splitKey(E.KEY, 'a8t').K_mac);
+  const jl = readFileSync(join(r.runDir, 'run', 'JOURNAL'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l.split('\t')[0])).filter((o) => o.part_key === P0);
+  assert.deepEqual(jl.map((o) => [o.gen, o.k]), [[1, 500], [2, 1000], [3, 1000]]);
+  const W = await import('../verification/harness/a25-8-wal.mjs');
+  const pd = Buffer.from(E.a8Plan({ ...PLAN, extra: { fault_injection: true } }).plan_digest, 'hex');
+  const f1 = readFileSync(join(r.runDir, 'run', 'wal', 'S01.p0.s2.e1.wal'));
+  const ok = (gt) => { const g = W.genesisTag(mac, { run_id: f1.subarray(4, 20), part: 0, seg: 2, gen_tag: Buffer.from(gt, 'hex'), plan_digest: pd }); return W.verifyChain(mac, f1, { run_id: f1.subarray(4, 20), part: 0, seg: 2, B: 32, outcome_bytes: 1, seg_outcomes: 500, genesis: g }).records.length; };
+  assert.equal(ok(jl[1].ckpt_tag), 3, 'seg 2 WAL of session 1 is anchored to gen 2 (the first generation at k 1000)');
+  assert.throws(() => ok(jl[2].ckpt_tag), /mac/, 'not to the re-committed gen 3');
+});
 test('A25-8 checkpoint: both generations unusable is a HOLD, never restart-0', () => {
   const r = newRun();
   const a = drive({ runDir: r.runDir, bootFile: r.bootFile, plan: PLAN, kill: { point: 'seg-final', n: 4 } });
