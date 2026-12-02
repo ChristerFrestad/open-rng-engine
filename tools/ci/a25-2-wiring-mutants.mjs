@@ -15,6 +15,10 @@ const W = 'test/r-g64-a25-2-wiring.test.mjs', ST = 'test/r-g64-stream.test.mjs';
 const BARE = 'test/r-g64-a25-bare.mjs', LD = 'tools/ci/a25-lockdown.mjs';
 const SEC = 'test/r-g64-a25-2-sec.test.mjs', LDT = 'test/a25-lockdown.test.mjs';
 const R11 = 'test/r11-proof-dirs.test.mjs';
+// L-R12-2: the marker key is joined from parts (G-64 forbids the literal in this file); the planted keep calls below name
+// keepChildProof only through join / String.fromCharCode, so they are caught by the key rule and the new taint sources.
+const MKEY = ['open-rng-engine', 'entropy-backstop', 'v1'].join('/');
+const FCC = [...'keepChildProof'].map((c) => c.charCodeAt(0)).join(', ');
 // killOn: the kill counts only if the test output shows that exact assertion failing (HoQ 22:22: "killed on its exit code").
 const onCode = (c) => new RegExp(`expected: ${c}\\b`);
 export const MUTANTS = Object.freeze([
@@ -94,6 +98,11 @@ export const MUTANTS = Object.freeze([
   { id: 'M95', what: 'L-R11-2: keep call found by an Object.keys lookup on the evidence marker outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Keys = (c) => { const ev = globalThis[Symbol.for(process.env.R11_M)].evidence; const k = Object.keys(ev).find((n) => n.startsWith('keep')); return ev[k](c); };\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ reflection on the evidence marker Object\.keys\(ev\)/, modules: true },
   { id: 'M96', what: 'L-R11-2: keep call in a file outside src/ verification/ tools/ test/ (scripts/)', test: [R11, 'R11 keep-list: only'], modules: true,
     plants: { outside: { path: 'scripts/r11-plant.mjs', content: 'export const r11Out = (ev, c) => ev.keepChildProof(c);\n', killOn: /KEEP-LIST: scripts\/r11-plant\.mjs names keepChildProof/ } } },
+  // L-R12-2 (CONTROL-RESULT-12 3ef65a3d; CoS 13:47, option A): the marker-key rule and the global / self / alias / Reflect.get
+  // taint sources. Each planted keep call is green on b8a6007 / 33360ee (no literal key-name, no globalThis[...] source).
+  { id: 'M97', what: 'L-R12-2: keep call through global[<marker key>] with a joined name outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: `export const r12Global = (c) => global[Symbol.for('${MKEY}')].evidence[['keepCh', 'ildPr', 'oof'].join('')](c);\nexport function contentDigest(result) {`, test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\)/, modules: true },
+  { id: 'M98', what: 'L-R12-2: keep call through an alias of globalThis with a joined name outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: `const r12G = globalThis;\nexport const r12Alias = (c) => r12G[Symbol.for('${MKEY}')].evidence[['keepCh', 'ildPr', 'oof'].join('')](c);\nexport function contentDigest(result) {`, test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\)/, modules: true },
+  { id: 'M99', what: 'L-R12-2: keep call through Reflect.get(globalThis, ...) with a String.fromCharCode name outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: `export const r12Reflect = (c) => Reflect.get(globalThis, Symbol.for('${MKEY}')).evidence[String.fromCharCode(${FCC})](c);\nexport function contentDigest(result) {`, test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\)/, modules: true },
 ]);
 
 const only = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? new Set(process.argv[i + 1].split(',')) : null; })();

@@ -21,7 +21,9 @@ import { launcherShape } from '../tools/ci/a25-2-launcher-shape.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const BACKSTOP = join(ROOT, 'tools/ci/entropy-backstop.mjs');
 const FAKE = join(ROOT, 'test/fixtures/r-g64-fake-helper.mjs');
-const MARKED = () => globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')]?.evidence ?? null;
+// L-R12-2: the marker key is joined from parts, so this file holds no literal of it (it is listed in MARKER_READERS)
+const MARKER_KEY = ['open-rng-engine', 'entropy-backstop', 'v1'].join('/');
+const MARKED = () => globalThis[Symbol.for(MARKER_KEY)]?.evidence ?? null;
 const SCR = mkdtempSync(join(tmpdir(), 'r11-pd-'));
 process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); } catch { /* best effort */ } });
 const tmp = (p) => mkdtempSync(join(SCR, `${p}-`));
@@ -47,6 +49,7 @@ export const KEEP_LIST = Object.freeze({
 const KEEP_DEFINERS = ['tools/ci/entropy-backstop.mjs', 'verification/harness/collector.mjs', 'test/r11-proof-dirs.test.mjs', 'tools/ci/a25-2-wiring-mutants.mjs'];
 const CODE = /\.(mjs|cjs|js|ts|mts|cts|jsx|tsx)$/;
 const NAMES = /\b(keepChildProof|releaseChildProof|proofDirs)\b/;
+const KEY_RE = new RegExp(MARKER_KEY.replace(/[/]/g, '\\/'));
 // L-R11-2 (CONTROL-RESULT-11 d95da112; CoS 12:37): the scan is the WHOLE repo minus node_modules (and .git): every text
 // file gets the name check, every code file (by extension or a node shebang) is also parsed (typescript 5.9.3, already
 // a dev dependency) and refused on any COMPUTED or ESCAPED access: an escaped identifier, a string (folded across + and
@@ -76,8 +79,19 @@ function astFindings(ts, rel, src) {
     if (ts.isParenthesizedExpression(n)) return fold(n.expression);
     if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) { const a = fold(n.left), b = fold(n.right); return a !== null && b !== null ? a + b : null; }
     if (ts.isTemplateExpression(n)) { let s = n.head.text; for (const sp of n.templateSpans) { const v = fold(sp.expression); if (v === null) return null; s += v + sp.literal.text; } return s; }
+    // L-R12-2: ['a', 'b'].join(sep) and String.fromCharCode(<numeric literals>) fold too
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+      const c = n.expression;
+      if (c.name.text === 'join' && ts.isArrayLiteralExpression(c.expression) && n.arguments.length <= 1) {
+        const parts = c.expression.elements.map(fold); const sep = n.arguments.length ? fold(n.arguments[0]) : ',';
+        return parts.every((x) => x !== null) && sep !== null ? parts.join(sep) : null;
+      }
+      if (c.name.text === 'fromCharCode' && ts.isIdentifier(c.expression) && c.expression.text === 'String' && n.arguments.every((a) => ts.isNumericLiteral(a))) return String.fromCharCode(...n.arguments.map((a) => Number(a.text)));
+    }
     return null;
   };
+  const isFoldNode = (n) => ts.isStringLiteralLike(n) || ts.isTemplateExpression(n) || ts.isParenthesizedExpression(n) || (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) || (ts.isCallExpression(n) && fold(n) !== null);
+  let keyComputed = 0;
   // two taint levels: 'M' = the backstop marker (globalThis[<symbol>], getMarker()), 'E' = the evidence holder
   // (M.evidence, proofDirs()). Only identifiers / functions bound to them carry the level; members and call results don't.
   const lvl = new Map(); const fnLvl = new Map();
@@ -85,12 +99,15 @@ function astFindings(ts, rel, src) {
   const level = (n) => {
     if (!n) return null;
     if (ts.isParenthesizedExpression(n) || ts.isAwaitExpression(n) || ts.isNonNullExpression?.(n) || ts.isAsExpression?.(n) || ts.isSatisfiesExpression?.(n)) return level(n.expression);
-    if (ts.isIdentifier(n)) return lvl.get(n.text) ?? null;
-    if (ts.isElementAccessExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'globalThis') return 'M';
+    // L-R12-2 (CoS 13:47, option A): 'G' = the global object itself (globalThis, global, self, any alias of them); an element
+    // access on it, or Reflect.get(<G>, ...), is the marker holder 'M'.
+    if (ts.isIdentifier(n)) return lvl.get(n.text) ?? (['globalThis', 'global', 'self'].includes(n.text) ? 'G' : null);
+    if (ts.isElementAccessExpression(n) && level(n.expression) === 'G') return 'M';
     if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) return isEvidenceKey(n) && level(n.expression) === 'M' ? 'E' : null;
     if (ts.isCallExpression(n)) {
       const c = n.expression; const nm = ts.isIdentifier(c) ? c.text : ts.isPropertyAccessExpression(c) ? c.name.text : null;
       if (nm === 'getMarker') return 'M'; if (nm === 'proofDirs') return 'E';
+      if (ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === 'Reflect' && nm === 'get' && level(n.arguments[0]) === 'G') return 'M';
       return ts.isIdentifier(c) ? fnLvl.get(c.text) ?? null : null;
     }
     if (ts.isBinaryExpression(n) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken].includes(n.operatorToken.kind)) return level(n.right) ?? level(n.left);
@@ -102,7 +119,7 @@ function astFindings(ts, rel, src) {
     if (!ts.isBlock(f.body)) return level(f.body);
     let hit = null; const v = (n) => { if (hit) return; if (ts.isReturnStatement(n) && level(n.expression)) hit = level(n.expression); else if (!ts.isFunctionLike(n)) ts.forEachChild(n, v); }; ts.forEachChild(f.body, v); return hit;
   };
-  const isTainted = (n) => level(n) !== null;
+  const isTainted = (n) => { const l = level(n); return l === 'M' || l === 'E'; };
   for (let pass = 0, grew = true; grew && pass < 8; pass++) {
     grew = false;
     const set = (m, k, v) => { if (v && m.get(k) !== v) { m.set(k, v); grew = true; } };
@@ -127,9 +144,11 @@ function astFindings(ts, rel, src) {
     if (ts.isIdentifier(n) || ts.isPrivateIdentifier?.(n)) {
       const raw = n.getText(sf);
       if (raw.includes('\\')) out.push(`KEEP-LIST: ${rel}:${line(n)} escaped identifier ${raw} (= ${n.text})`);
-    } else if (ts.isStringLiteralLike(n) || ts.isTemplateExpression(n) || (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken)) {
-      const parentFolds = n.parent && (ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.PlusToken && fold(n.parent) !== null || ts.isTemplateSpan(n.parent) || (ts.isParenthesizedExpression(n.parent) && fold(n.parent) !== null));
+    } else if (isFoldNode(n)) {
+      let p = n.parent; if (p && ts.isTemplateSpan(p)) p = p.parent;
+      const parentFolds = p && isFoldNode(p) && fold(p) !== null;
       const val = parentFolds ? null : fold(n);
+      if (val !== null && KEY_RE.test(val) && !n.getText(sf).includes(MARKER_KEY)) keyComputed += 1;
       if (val !== null && NAME_RE.test(val) && !NAME_RE.test(n.getText(sf).replace(/\s+/g, ''))) out.push(`KEEP-LIST: ${rel}:${line(n)} computed or escaped name ${JSON.stringify(val.match(NAME_RE)[0])} from ${n.getText(sf).slice(0, 60)}`);
       else if (val !== null && NAME_RE.test(val)) out.push(`KEEP-LIST: ${rel}:${line(n)} string names ${val.match(NAME_RE)[0]}`);
     }
@@ -139,6 +158,8 @@ function astFindings(ts, rel, src) {
     }
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && ['Object', 'Reflect'].includes(n.expression.expression.text) && REFLECT.has(n.expression.name.text) && n.arguments.some(isTainted))
       out.push(`KEEP-LIST: ${rel}:${line(n)} reflection on the evidence marker ${n.getText(sf).slice(0, 60)}`);
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && ['Object', 'Reflect'].includes(n.expression.expression.text) && ['getOwnPropertySymbols', 'getOwnPropertyDescriptors', 'ownKeys'].includes(n.expression.name.text) && n.arguments.some((a) => level(a) === 'G'))
+      out.push(`KEEP-LIST: ${rel}:${line(n)} reflection on the global object ${n.getText(sf).slice(0, 60)}`);
     if (ts.isForInStatement(n) && isTainted(n.expression)) out.push(`KEEP-LIST: ${rel}:${line(n)} for-in over the evidence marker`);
     if ((ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) && isTainted(n.expression)) out.push(`KEEP-LIST: ${rel}:${line(n)} spread of the evidence marker`);
     if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && isTainted(n.initializer) && n.name.elements.some((e) => e.dotDotDotToken || (e.propertyName && ts.isComputedPropertyName(e.propertyName))))
@@ -146,14 +167,52 @@ function astFindings(ts, rel, src) {
     ts.forEachChild(n, visit);
   };
   visit(sf);
+  out.keyComputed = keyComputed;
   return out;
 }
+// L-R12-2 (CONTROL-RESULT-12 3ef65a3d; CoS 13:47, option A): the marker KEY STRING may appear only in these files, with
+// exactly these counts: raw = literal occurrences in the text, computed = strings that FOLD to the key (join, +, template,
+// \u escapes, String.fromCharCode) without spelling it. Each entry says why it needs the key. Any other file naming it,
+// or a listed file with another count, is red. (Option B, an accessor, was rejected: it changes A5 and the design.)
+export const MARKER_READERS = Object.freeze({
+  'tools/ci/entropy-backstop.mjs': { raw: 1, computed: 0, why: 'the definer: defines the marker (G-64: the only definer)' },
+  'verification/harness/collector.mjs': { raw: 1, computed: 0, why: 'reads the evidence holder; exports the proofDirs() accessor' },
+  'verification/harness/stream-launcher.mjs': { raw: 2, computed: 0, why: 'proof reader 1: evidence launcher, keep/release of async parts' },
+  'tools/ci/a25-2-launcher-shape.mjs': { raw: 2, computed: 0, why: 'proof reader 2: launcher-shape (N-PV-1 proof views)' },
+  'verification/harness/a25-8-key.mjs': { raw: 1, computed: 0, why: 'T-K key custody checks the preload marker before it reads the key' },
+  'verification/harness/evidence-entry.mjs': { raw: 1, computed: 0, why: 'evidence entry checks the marker identity before it counts anything' },
+  'verification/harness/evidence-helper.mjs': { raw: 1, computed: 0, why: 'helper side reads marker.helper (A25 helper-mode state)' },
+  'verification/ops/a25-8-run.mjs': { raw: 1, computed: 0, why: 'run CLI checks the preload marker before a run' },
+  'verification/bench/r-g64-a25-stageA.mjs': { raw: 2, computed: 0, why: 'bench reads marker.helper for its report' },
+  'tools/ci/a25-2-bare-gate.mjs': { raw: 1, computed: 0, why: 'bare-run gate: is the backstop marker present in this process' },
+  'tools/ci/entropy-backstop-check.mjs': { raw: 5, computed: 0, why: 'backstop self-check reads wrappers / counters from the marker' },
+  'tools/ci/g39-mutants.mjs': { raw: 2, computed: 0, why: 'G-39 mutant harness plants and reads the marker' },
+  'tools/ci/marker-ban.mjs': { raw: 0, computed: 1, why: 'G-64 checker: the key is joined from parts (it must find definitions of it elsewhere)' },
+  'tools/ci/a25-2-wiring-mutants.mjs': { raw: 0, computed: 1, why: 'mutant table: the key is joined from parts (G-64 forbids the literal here); planted text uses it' },
+  'test/r11-proof-dirs.test.mjs': { raw: 0, computed: 1, why: 'this test: the key is joined from parts; its plants use it' },
+  'test/fixtures/a25-8-sup-env.mjs': { raw: 1, computed: 0, why: 'test list: supervisor test env' },
+  'test/fixtures/a25-child.mjs': { raw: 2, computed: 0, why: 'test list: A25 child fixture' },
+  'test/fixtures/entropy-backstop-81d1d184.mjs': { raw: 1, computed: 0, why: 'test list: pinned backstop copy used as a fixture' },
+  'test/fixtures/g64-complete-forger.txt': { raw: 1, computed: 0, why: 'test list: G-64 forger probe text (never executed in the tree)' },
+  'test/fixtures/g64-forge-probe.txt': { raw: 1, computed: 0, why: 'test list: G-64 forgery probe text' },
+  'test/fixtures/km1-writable-marker-probe.txt': { raw: 1, computed: 0, why: 'test list: KM-1 writable-marker probe text' },
+  'test/g39-child-policy.test.mjs': { raw: 1, computed: 0, why: 'test list: G-39 child policy' },
+  'test/g64-marker-ban.test.mjs': { raw: 3, computed: 0, why: 'test list: G-64 marker-definition ban and its planted forgers' },
+  'test/r-g64-a25-2-sec.test.mjs': { raw: 3, computed: 0, why: 'test list: A25-2 SEC probes' },
+  'test/r-g64-a25-2.test.mjs': { raw: 3, computed: 0, why: 'test list: A25-2 probes' },
+  'test/r-g64-stream.test.mjs': { raw: 4, computed: 0, why: 'test list: real-helper stream launcher tests' },
+  'test/replay-mutants.test.mjs': { raw: 1, computed: 0, why: 'test list: replay mutants read the marker counters' },
+});
 export function keepListErrors(files) {
   const errs = [];
   for (const [rel, src] of files) {
+    const ast = isCode(rel, src) ? astFindings(ts(), rel, src) : null;
+    const raw = count(src, MARKER_KEY), computed = ast ? ast.keyComputed : 0, mr = MARKER_READERS[rel];
+    if (!mr && (raw || computed)) errs.push(`KEEP-LIST: ${rel} names the marker key string (raw ${raw}, computed ${computed}) but is not a listed marker reader`);
+    else if (mr && (raw !== mr.raw || computed !== mr.computed)) errs.push(`KEEP-LIST: ${rel} marker key raw ${raw} / computed ${computed}, expected ${mr.raw} / ${mr.computed} (${mr.why})`);
     if (KEEP_DEFINERS.includes(rel)) continue;
     const want = KEEP_LIST[rel];
-    if (isCode(rel, src)) errs.push(...astFindings(ts(), rel, src));
+    if (ast) errs.push(...ast);
     if (!want) { if (NAMES.test(src)) errs.push(`KEEP-LIST: ${rel} names ${src.match(NAMES)[1]} but is not a proof reader`); else if (/ChildProof/.test(src)) errs.push(`KEEP-LIST: ${rel} names *ChildProof but is not a proof reader`); continue; }
     for (const [t, n] of Object.entries(want)) if (count(src, t) !== n) errs.push(`KEEP-LIST: ${rel} has ${count(src, t)} x ${t}, expected ${n}`);
     // every mention of the names is one of the counted ones (no alias, no extra reference)
@@ -162,6 +221,7 @@ export function keepListErrors(files) {
     if (total !== listed) errs.push(`KEEP-LIST: ${rel} names keep/release/proofDirs ${total} times, expected ${listed}`);
   }
   for (const rel of Object.keys(KEEP_LIST)) if (!files.has(rel)) errs.push(`KEEP-LIST: reader ${rel} missing`);
+  for (const rel of Object.keys(MARKER_READERS)) if (!files.has(rel)) errs.push(`KEEP-LIST: marker reader ${rel} missing`);
   return errs;
 }
 // text files only (a NUL byte marks a binary file, which cannot hold a call)
@@ -180,13 +240,13 @@ test('R11 keep-list mutants: a keep call, an accessor call or an alias anywhere 
   const base = treeFiles();
   const plant = (rel, add) => { const m = new Map(base); m.set(rel, `${m.get(rel) ?? ''}\n${add}\n`); return keepListErrors(m); };
   for (const [rel, add] of [
-    ['verification/harness/evidence-launcher.mjs', "globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence.keepChildProof(c);"],
+    ['verification/harness/evidence-launcher.mjs', `globalThis[Symbol.for('${MARKER_KEY}')].evidence.keepChildProof(c);`],
     ['verification/harness/a25-8-tk.mjs', "import { proofDirs } from './collector.mjs'; proofDirs()?.keep(c);"],
     ['test/r-g64-stream.test.mjs', 'const k = MARKED().keepChildProof; k(c);'],
     ['tools/ci/new-reader.mjs', 'ev.releaseChildProof(c);'],
   ]) assert.match(plant(rel, add).join('\n'), new RegExp(`KEEP-LIST: ${rel.replace(/[.]/g, '\\.')} names`), `${rel} planted`);
   // L-R11-2: the bypasses CONTROL-RESULT-11 listed (all green at 88a23a6), and their variants, are red now
-  const EV = "const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;";
+  const EV = `const ev = globalThis[Symbol.for('${MARKER_KEY}')].evidence;`;
   for (const [rel, add, why] of [
     ['verification/harness/evidence-launcher.mjs', `${EV} ev['keep' + 'ChildProof'](c);`, /evidence-launcher\.mjs names \*ChildProof|string names keepChildProof/],
     ['verification/harness/evidence-launcher.mjs', `${EV} ev['keepCh' + 'ild' + 'Proof'](c);`, /evidence-launcher\.mjs:\d+ computed or escaped name "keepChildProof"/],
@@ -198,6 +258,28 @@ test('R11 keep-list mutants: a keep call, an accessor call or an alias anywhere 
     ['scripts/x.mjs', 'ev.keepChildProof(c);', /KEEP-LIST: scripts\/x\.mjs names keepChildProof/],
     ['packages/mapping/src/index.ts', 'export const k = (ev: any, c: unknown) => ev.releaseChildProof(c);', /KEEP-LIST: packages\/mapping\/src\/index\.ts names releaseChildProof/],
     ['scripts/run.sh', 'node -e "globalThis[Symbol.for(1)].evidence.keepChildProof(0)"', /KEEP-LIST: scripts\/run\.sh names keepChildProof/],
+  ]) assert.match(plant(rel, add).join('\n'), why, `${rel}: ${add}`);
+  // L-R12-2: the marker key string anywhere outside MARKER_READERS, or another count in a listed file, is red; and the
+  // new taint sources (global, self, an alias of globalThis, Reflect.get(globalThis, ...)) are the marker too
+  const K = `Symbol.for('${MARKER_KEY}')`; const NM = "['keepCh', 'ildPr', 'oof'].join('')"; const FC = `String.fromCharCode(${[...'keepChildProof'].map((c) => c.charCodeAt(0)).join(', ')})`;
+  for (const [rel, add, why] of [
+    ['verification/harness/evidence-launcher.mjs', `const m = ${K};`, /evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\) but is not a listed marker reader/],
+    ['scripts/x.mjs', `export const m = ${K};`, /scripts\/x\.mjs names the marker key string/],
+    ['docs/note.md', `the key is ${MARKER_KEY}`, /docs\/note\.md names the marker key string \(raw 1/],
+    ['verification/harness/evidence-launcher.mjs', `const m = Symbol.for(['open-rng-engine', 'entropy-backstop', 'v1'].join('/'));`, /names the marker key string \(raw 0, computed 1\)/],
+    ['verification/harness/evidence-launcher.mjs', `const m = Symbol.for('open-rng-engine' + '/entropy-backstop/v1');`, /names the marker key string \(raw 0, computed 1\)/],
+    ['verification/harness/evidence-launcher.mjs', `const m = Symbol.for('open-rng-engine\\u002fentropy-backstop/v1');`, /names the marker key string \(raw 0, computed 1\)/],
+    ['verification/harness/evidence-launcher.mjs', `const m = Symbol.for(String.fromCharCode(${[...MARKER_KEY].map((c) => c.charCodeAt(0)).join(', ')}));`, /names the marker key string \(raw 0, computed 1\)/],
+    ['verification/harness/a25-8-key.mjs', `const extra = ${K};`, /a25-8-key\.mjs marker key raw 2 \/ computed 0, expected 1 \/ 0 \(/],
+    ['tools/ci/entropy-backstop.mjs', `const extra = ${K};`, /entropy-backstop\.mjs marker key raw 2 \/ computed 0, expected 1 \/ 0/],
+    ['verification/harness/evidence-launcher.mjs', `global[S].evidence[${NM}](c);`, /evidence-launcher\.mjs:\d+ (computed or escaped name "keepChildProof"|computed access on the evidence marker)/],
+    ['verification/harness/evidence-launcher.mjs', `const g = globalThis; const ev = g[S].evidence; ev[k](c);`, /evidence-launcher\.mjs:\d+ computed access on the evidence marker ev\[k\]/],
+    ['verification/harness/evidence-launcher.mjs', `const ev = self[S].evidence; ev[k](c);`, /computed access on the evidence marker ev\[k\]/],
+    ['verification/harness/evidence-launcher.mjs', `const g = globalThis; const h = g; const ev = h[S].evidence; ev[k](c);`, /computed access on the evidence marker ev\[k\]/],
+    ['verification/harness/evidence-launcher.mjs', `const ev = Reflect.get(globalThis, S).evidence; ev[${NM}](c);`, /evidence-launcher\.mjs:\d+ computed access on the evidence marker|computed or escaped name "keepChildProof"/],
+    ['verification/harness/evidence-launcher.mjs', `const ev = Reflect.get(global, S).evidence; ev[${FC}](c);`, /evidence-launcher\.mjs:\d+ computed or escaped name "keepChildProof"/],
+    ['verification/harness/evidence-launcher.mjs', `const ev = Reflect.get(globalThis, S).evidence; ev[k](c);`, /computed access on the evidence marker ev\[k\]/],
+    ['verification/harness/evidence-launcher.mjs', `const s = Object.getOwnPropertySymbols(globalThis).find((x) => String(x).includes('backstop'));`, /reflection on the global object/],
   ]) assert.match(plant(rel, add).join('\n'), why, `${rel}: ${add}`);
   // a second keep in an allowed reader is red too (exact counts)
   assert.match(plant('verification/harness/stream-launcher.mjs', 'PROOF_DIRS()?.keepChildProof(other);').join('\n'), /stream-launcher\.mjs has 2 x keepChildProof\(/);
@@ -256,7 +338,7 @@ test('R11 reader throws: stream-launcher releases the kept proof dir when its pr
   const u = (p) => JSON.stringify(pathToFileURL(join(ROOT, p)).href);
   const inner = `import { spawn } from 'node:child_process'; import { existsSync, mkdtempSync } from 'node:fs'; import { dirname, join } from 'node:path'; import { tmpdir } from 'node:os';
 import * as P from ${u('verification/harness/run-plan.mjs')}; import * as L from ${u('verification/harness/stream-launcher.mjs')};
-const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;
+const ev = globalThis[Symbol.for(${JSON.stringify(MARKER_KEY)})].evidence;
 const plan = P.buildPlan({ runId: 'thr', M: { 'randomInt/chi2/min-0-max-2': 4000 }, N: 1 }); const s = plan.streams[0];
 let path = null, there = null;
 process.on('uncaughtException', (e) => { console.log(JSON.stringify({ msg: e.message, there, gone: path !== null && !existsSync(dirname(path)) })); process.kill(process.pid, 'SIGKILL'); });
