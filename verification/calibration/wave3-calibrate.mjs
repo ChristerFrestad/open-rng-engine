@@ -46,11 +46,19 @@ export function cPerOutcome(e) {
   return c;
 }
 export const COST_BASIS = 'df-design-v3-wave3 §4: R x n_cal x c x 1.25; c measured on the wave-3 code (L-R9-2): single thread, nice 19, streams 901..912, 3 reps x 2e6 outcomes, max rep rounded up (2.7e-8 .. 7.3e-8 randomInt, 6.1e-7 Lehmer-52 = control-round upper bound); see a25-8-build-notes/lr92/bench-w3.out';
+export const LOADED_CORE_H = 5.0;
+export const LOADED_BASIS = 'CONTROL-RESULT-10 97230484 (L-R9-2 item): measured under suite load (load average ~11): entry 9 9.15e-8, entry 10 6.06e-8, Lehmer 6.46e-7 -> about 5.0 core-h at R = 1000 with the 1.25 margin; CoS 10:15 release budget';
 export function dryRun(argv) {
   const { R, idx } = parseRun(argv); const mc = loadMcal(argv); const { cap_core_h } = L.parseCap(argv);
   const rows = idx.map((i) => { const e = ENTRIES[i]; const n = mCalFor(e, mc); const lc = layoutCheck(e, n);
     return { index: i, id: e.id, stream: e.stream, M_cal: n, d: e.d, t: e.t, k: lc.at_n_cal.k, df: lc.at_n_cal.df, lambda_n_cal: +lc.lambda_n_cal.toFixed(2), outcomes_per_rep: n, c_core_s_per_outcome: cPerOutcome(e) }; });
-  return L.costEstimate({ wave: WAVE, rows, R, cap_core_h, workers: Math.max(1, Math.min(availableParallelism(), 8)), basis: COST_BASIS });
+  const est = L.costEstimate({ wave: WAVE, rows, R, cap_core_h, workers: Math.max(1, Math.min(availableParallelism(), 8)), basis: COST_BASIS });
+  // O-R10-1 (CONTROL-RESULT-10 97230484; CoS 10:15): total_core_h is a quiet-box single-thread estimate; the release
+  // budget is the loaded figure (control round 10 under suite load, load average ~11), still with the cap of 10.
+  const full = argv.indexOf('--entries') < 0 && argv.indexOf('--reps') < 0;
+  return { ...est, estimate_kind: 'quiet-box single-thread estimate (total_core_h)', loaded_core_h: full ? LOADED_CORE_H : null,
+    loaded_basis: LOADED_BASIS, release_budget_core_h: full ? LOADED_CORE_H : null,
+    text: `wave 3: ${est.total_core_h} core-h quiet-box single-thread estimate; ${full ? `${LOADED_CORE_H.toFixed(1)} core-h loaded (release budget)` : 'loaded figure: defaults only'}; cap ${cap_core_h}` };
 }
 export function rowOf(e, M, reps) { const lc = layoutCheck(e, M); return L.a6Row(W1, e, M, reps, { d: e.d, t: e.t, k: lc.at_n_cal.k, df: lc.at_n_cal.df, lambda: +lc.lambda_n_cal.toFixed(3), layout_at_n_cal: lc.at_n_cal, layout_at_evidence_n: lc.at_evidence_n }); }
 export const runTask = ({ ei, r0, r1, M }) => { const e = ENTRIES[ei]; const out = []; for (let rep = r0; rep < r1; rep++) out.push({ rep, ...replicate(e, rep, M) }); return out; };

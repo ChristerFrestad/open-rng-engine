@@ -68,7 +68,7 @@ test('--mcal-file: by entry id, dense with the evidence layout and >= 1e6 outcom
 });
 test('--dry-run: cost estimate only (4.548 core-h at the defaults (L-R9-2 measured basis), inside the 10 core-h cap); runs and writes nothing', () => {
   const d = W.dryRun([]);
-  assert.equal(d.dry_run, true); assert.equal(d.nothing_run, true); assert.equal(d.entries.length, 12); assert.equal(d.total_core_h, 4.548); assert.equal(d.fits_cap, true);
+  assert.equal(d.dry_run, true); assert.equal(d.nothing_run, true); assert.equal(d.entries.length, 12); assert.equal(d.total_core_h, 4.548); assert.equal(d.estimate_kind, 'quiet-box single-thread estimate (total_core_h)'); assert.equal(d.loaded_core_h, 5.0); assert.equal(d.release_budget_core_h, 5.0); assert.equal(d.text, 'wave 3: 4.548 core-h quiet-box single-thread estimate; 5.0 core-h loaded (release budget); cap 10'); assert.ok(d.loaded_core_h < d.cap_core_h); assert.equal(d.fits_cap, true);
   assert.equal(d.entries[9].est_core_h, 1.041); assert.equal(d.entries[11].est_core_h, 2.118);
   for (const x of d.entries) assert.equal(x.c_core_s_per_outcome, W.C_MEASURED[x.id], x.id);
   assert.equal(Object.keys(W.C_MEASURED).length, 12); assert.match(d.basis ?? W.COST_BASIS, /measured on the wave-3 code/);
