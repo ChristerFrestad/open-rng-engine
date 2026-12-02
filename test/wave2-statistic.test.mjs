@@ -8,12 +8,12 @@ import { lehmerRank, factorial } from '../verification/harness/df-table.mjs';
 const byId = (id) => S.ENTRIES.find((e) => e.id === id);
 const minE = (l, M) => { let m = Infinity; for (const p of l.cells) m = Math.min(m, p * M); return m; };
 
-test('wave 2: 26 entries (runs x 13, serial x 13), all df-null in the K list, none in DF_TABLE yet', async () => {
+test('wave 2: 26 entries (runs x 13, serial x 13), all df-null in the K list; DF_TABLE = lumped df at EVIDENCE_M (CoS 01:09)', async () => {
   const { loadKTests } = await import('../verification/harness/check.mjs');
   const { DF_TABLE } = await import('../verification/harness/df-table.mjs');
   const k = new Map(loadKTests().map((t) => [t.id, t]));
   assert.equal(S.ENTRIES.length, 26);
-  for (const e of S.ENTRIES) { assert.ok(k.has(e.id), e.id); assert.equal(k.get(e.id).df, null, e.id); assert.ok(!(e.id in DF_TABLE), e.id); }
+  for (const e of S.ENTRIES) { assert.ok(k.has(e.id), e.id); assert.equal(k.get(e.id).df, null, e.id); assert.equal(DF_TABLE[e.id], S.lumpExact(S.lawExact(e), S.EVIDENCE_M).cells.length - 1, e.id); }
   for (const e of S.ENTRIES.filter((x) => x.src === 'int')) assert.equal(e.r, k.get(e.id).parameters.r, e.id);
 });
 

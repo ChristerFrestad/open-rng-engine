@@ -61,6 +61,39 @@ export const WAVE1_DF = Object.freeze({
   'shuffle/adjacency-div4/n-52': Object.freeze({ df: 16, M: 1000000000 }),
 });
 
+// Wave 2 (26 entries: runs x 13, serial correlation x 13; CoS 01:09). df = (cells of lumpExact(lawExact(e), M)) − 1 at
+// the evidence M = EVIDENCE_M = 5·10^8 of verification/statistic/wave2-statistic.mjs (df-design-v3-wave2, accepted
+// 22:32 with fixes). The values are the "df at evidence M=5e8" column of the controller's A6 calibration record
+// rng-work/a25-8-build-notes/WAVE2-CAL-RUN.md (sha256 3cd57783…, 26/26 PASS, results c7779a56…, worktree e1d802e).
+export const WAVE2_DF = Object.freeze({
+  'randomInt/runs/min-0-max-2': Object.freeze({ df: 1, M: 500000000 }),
+  'randomInt/runs/min-1-max-7': Object.freeze({ df: 5, M: 500000000 }),
+  'randomInt/runs/min-1-max-38': Object.freeze({ df: 9, M: 500000000 }),
+  'randomInt/runs/min-1-max-53': Object.freeze({ df: 9, M: 500000000 }),
+  'randomInt/runs/min-0-max-100': Object.freeze({ df: 10, M: 500000000 }),
+  'randomInt/runs/min-0-max-2147483649': Object.freeze({ df: 10, M: 500000000 }),
+  'randomInt/runs/min-0-max-4294967296': Object.freeze({ df: 10, M: 500000000 }),
+  'randomInt/runs/min-0-max-38': Object.freeze({ df: 9, M: 500000000 }),
+  'randomInt/runs/min-0-max-54': Object.freeze({ df: 9, M: 500000000 }),
+  'randomInt/runs/min-0-max-4294967297': Object.freeze({ df: 10, M: 500000000 }),
+  'randomInt/runs/min-0-max-281474976710656': Object.freeze({ df: 10, M: 500000000 }),
+  'shuffle/runs/lehmer-52': Object.freeze({ df: 10, M: 500000000 }),
+  'weightedPick/runs/weights-1-3-6': Object.freeze({ df: 2, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-2': Object.freeze({ df: 3, M: 500000000 }),
+  'randomInt/serial-correlation/min-1-max-7': Object.freeze({ df: 35, M: 500000000 }),
+  'randomInt/serial-correlation/min-1-max-38': Object.freeze({ df: 1368, M: 500000000 }),
+  'randomInt/serial-correlation/min-1-max-53': Object.freeze({ df: 2703, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-100': Object.freeze({ df: 9999, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-2147483649': Object.freeze({ df: 8, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-4294967296': Object.freeze({ df: 4095, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-38': Object.freeze({ df: 1443, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-54': Object.freeze({ df: 2915, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-4294967297': Object.freeze({ df: 410880, M: 500000000 }),
+  'randomInt/serial-correlation/min-0-max-281474976710656': Object.freeze({ df: 4095, M: 500000000 }),
+  'shuffle/serial-correlation/lehmer-52': Object.freeze({ df: 2703, M: 500000000 }),
+  'weightedPick/serial-correlation/weights-1-3-6': Object.freeze({ df: 8, M: 500000000 }),
+});
+
 // The df table. Keys must be df-null ids of k-tests-v1.1; values are integers.
 export const DF_TABLE = Object.freeze({
   'shuffle/adjacency/n-52-i-0': ADJACENCY_DF,
@@ -73,6 +106,7 @@ export const DF_TABLE = Object.freeze({
   'randomInt/chi2/min-0-max-281474976710656': BINNED_DF,
   'shuffle/chi2/lehmer-52': BINNED_DF,
   ...Object.fromEntries(Object.entries(WAVE1_DF).map(([id, v]) => [id, v.df])),
+  ...Object.fromEntries(Object.entries(WAVE2_DF).map(([id, v]) => [id, v.df])),
 });
 
 // Binned entries: r = the size of the outcome support (randomInt span, or 52! Lehmer ranks).
@@ -88,7 +122,7 @@ export const BINNED_SUPPORT = Object.freeze({
 export function dfTableCanonical(table = DF_TABLE) {
   return JSON.stringify(Object.keys(table).sort().map((k) => [k, table[k]]));
 }
-export const DF_TABLE_SHA256 = 'bff24831c622a9acca48b4934b1b4ab5dee1dad0ba5208f33d7e5e74782ce9c8';
+export const DF_TABLE_SHA256 = '640ff87b1471c135c8cb79157b8baf8f73f8740d3f5edba8653b9fc12baa71ad';
 export function sha256(s) {
   return createHash('sha256').update(s).digest('hex');
 }

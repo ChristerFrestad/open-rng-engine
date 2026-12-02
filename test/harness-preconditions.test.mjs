@@ -2,7 +2,7 @@
 // TestU01 driver, archives), rule 8 / M-153 floor, rule 17(i) counts, and the mutant self-test.
 // Digest literals are held here on their own (not imported from the harness), so a changed pin in
 // verification/harness/pins.mjs and a changed pinned file are each red here.
-// Rule 8 df table (HoQ ruling: all df-null K entries): the 9 ruled entries and the 26 wave-1 entries (CoS 21:55, J3 8c77f42) are fixed; the rest stay open and
+// Rule 8 df table (HoQ ruling: all df-null K entries): the 9 ruled entries and the 26 wave-1 entries (CoS 21:55, J3 8c77f42) and the 26 wave-2 entries (CoS 01:09, WAVE2-CAL-RUN 3cd57783) are fixed; the rest stay open and
 // the harness is NOT-READY, which check:ph0 reports without failing and the evidence-run entry refuses.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -135,7 +135,36 @@ const WAVE1 = {
  "shuffle/adjacency-mod4/n-52": 31,
  "shuffle/adjacency-div4/n-52": 16
 };
-const FIXED = [...RULED, ...Object.keys(WAVE1)];
+// Wave 2 (CoS 01:09): df at evidence M = 5e8, the column of WAVE2-CAL-RUN.md (sha 3cd57783), held here on its own.
+const WAVE2 = {
+ "randomInt/runs/min-0-max-2": 1,
+ "randomInt/runs/min-1-max-7": 5,
+ "randomInt/runs/min-1-max-38": 9,
+ "randomInt/runs/min-1-max-53": 9,
+ "randomInt/runs/min-0-max-100": 10,
+ "randomInt/runs/min-0-max-2147483649": 10,
+ "randomInt/runs/min-0-max-4294967296": 10,
+ "randomInt/runs/min-0-max-38": 9,
+ "randomInt/runs/min-0-max-54": 9,
+ "randomInt/runs/min-0-max-4294967297": 10,
+ "randomInt/runs/min-0-max-281474976710656": 10,
+ "shuffle/runs/lehmer-52": 10,
+ "weightedPick/runs/weights-1-3-6": 2,
+ "randomInt/serial-correlation/min-0-max-2": 3,
+ "randomInt/serial-correlation/min-1-max-7": 35,
+ "randomInt/serial-correlation/min-1-max-38": 1368,
+ "randomInt/serial-correlation/min-1-max-53": 2703,
+ "randomInt/serial-correlation/min-0-max-100": 9999,
+ "randomInt/serial-correlation/min-0-max-2147483649": 8,
+ "randomInt/serial-correlation/min-0-max-4294967296": 4095,
+ "randomInt/serial-correlation/min-0-max-38": 1443,
+ "randomInt/serial-correlation/min-0-max-54": 2915,
+ "randomInt/serial-correlation/min-0-max-4294967297": 410880,
+ "randomInt/serial-correlation/min-0-max-281474976710656": 4095,
+ "shuffle/serial-correlation/lehmer-52": 2703,
+ "weightedPick/serial-correlation/weights-1-3-6": 8
+};
+const FIXED = [...RULED, ...Object.keys(WAVE1), ...Object.keys(WAVE2)];
 function expectedDfCounts() {
   const nulls = loadKTests().filter((t) => t.df === null).map((t) => t.id);
   const fixed = nulls.filter((id) => FIXED.includes(id)).length;
@@ -143,7 +172,7 @@ function expectedDfCounts() {
 }
 
 // Digest and df literals held here on their own (not imported from the table).
-const DF_DIGEST = 'bff24831c622a9acca48b4934b1b4ab5dee1dad0ba5208f33d7e5e74782ce9c8';
+const DF_DIGEST = '640ff87b1471c135c8cb79157b8baf8f73f8740d3f5edba8653b9fc12baa71ad';
 test('rule 8 df table: ruled values, digest literal, K-list sha', () => {
   const kSha = sha('verification/k-tests-v1.1.json');
   assert.equal(kSha, 'f75299de7fa063b96e2a031ec7072ed4fe34f219a4bc04e3534125b973097c4c');
@@ -152,6 +181,7 @@ test('rule 8 df table: ruled values, digest literal, K-list sha', () => {
   for (const i of [0, 1, 25, 50]) assert.equal(df.DF_TABLE[`shuffle/adjacency/n-52-i-${i}`], 2651);
   for (const id of ['randomInt/chi2/min-0-max-2147483649', 'randomInt/chi2/min-0-max-4294967296', 'randomInt/chi2/min-0-max-4294967297', 'randomInt/chi2/min-0-max-281474976710656', 'shuffle/chi2/lehmer-52']) assert.equal(df.DF_TABLE[id], 999);
   for (const [id, v] of Object.entries(WAVE1)) assert.equal(df.DF_TABLE[id], v, id);
+  for (const [id, v] of Object.entries(WAVE2)) assert.equal(df.DF_TABLE[id], v, id);
   assert.deepEqual(Object.keys(df.DF_TABLE).sort(), [...FIXED].sort());
   assert.deepEqual(df.checkDfTable(loadKTests(), { kTestsSha256: kSha }), []);
 });
@@ -160,7 +190,7 @@ test('rule 8 readiness: open set computed from k-tests; evidence-run entry refus
   const k = loadKTests();
   const nulls = k.filter((t) => t.df === null);
   const c = expectedDfCounts();
-  assert.equal(c.fixed, FIXED.length); assert.equal(c.fixed, 35); assert.equal(c.open, 41);
+  assert.equal(c.fixed, FIXED.length); assert.equal(c.fixed, 61); assert.equal(c.open, 15);
   const r = harnessReadiness();
   assert.equal(r.ready, false);
   assert.equal(r.df.dfNull, c.dfNull);
