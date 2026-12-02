@@ -55,13 +55,15 @@ test('--mcal-file: by entry id, dense with the evidence layout and >= 1e6 outcom
   assert.match(g(['--mcal-file', 'm.json'], release(), { readBytes: rb }), /mcal-file digest null/);
   assert.match(g([], release({ lines: [`mcal-file: ${mc.sha256}`] })), /--mcal-file was not given/);
 });
-test('--dry-run: cost estimate only (2.703 core-h at the defaults, inside the 10 core-h cap); runs and writes nothing', () => {
+test('--dry-run: cost estimate only (4.548 core-h at the defaults (L-R9-2 measured basis), inside the 10 core-h cap); runs and writes nothing', () => {
   const d = W.dryRun([]);
-  assert.equal(d.dry_run, true); assert.equal(d.nothing_run, true); assert.equal(d.entries.length, 12); assert.equal(d.total_core_h, 2.703); assert.equal(d.fits_cap, true);
-  assert.equal(d.entries[9].est_core_h, 0.956); assert.equal(d.entries[11].est_core_h, 0.389);
-  assert.equal(W.dryRun(['--entries', '9', '--reps', '100']).total_core_h, 0.096);
+  assert.equal(d.dry_run, true); assert.equal(d.nothing_run, true); assert.equal(d.entries.length, 12); assert.equal(d.total_core_h, 4.548); assert.equal(d.fits_cap, true);
+  assert.equal(d.entries[9].est_core_h, 1.041); assert.equal(d.entries[11].est_core_h, 2.118);
+  for (const x of d.entries) assert.equal(x.c_core_s_per_outcome, W.C_MEASURED[x.id], x.id);
+  assert.equal(Object.keys(W.C_MEASURED).length, 12); assert.match(d.basis ?? W.COST_BASIS, /measured on the wave-3 code/);
+  assert.equal(W.dryRun(['--entries', '9', '--reps', '100']).total_core_h, 0.104);
   const r = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs', '--dry-run', '--entries', '0,11'], { encoding: 'utf8', timeout: 30000 });
-  assert.equal(r.status, 0, r.stderr); const o = JSON.parse(r.stdout); assert.equal(o.total_core_h, 0.521);
+  assert.equal(r.status, 0, r.stderr); const o = JSON.parse(r.stdout); assert.equal(o.total_core_h, 2.292);
   const n = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs'], { encoding: 'utf8', timeout: 30000 });
   assert.equal(n.status, 2); assert.match(n.stderr, /refused: --after-control/);
   const bad = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs', '--dry-run', '--cap-core-h', '61'], { encoding: 'utf8', timeout: 30000 });

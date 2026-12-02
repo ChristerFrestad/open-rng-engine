@@ -29,13 +29,23 @@ export const loadMcal = (argv, o = {}) => L.loadMcal(argv, ENTRIES, validateM, o
 export const mCalFor = (e, mc) => L.mCalFor(e, mc, mCal);
 export const DEFAULT_TEXT = 'df-design-v3-wave3 §2: n_cal = max(10^7, 100 k) outcomes';
 export const guard = (argv, o = {}) => L.guard(argv, { priority: getPriority(), ...o }, { digests: currentDigests, loadMcal, parseRun });
-// Cost basis (design §4): core-s per outcome measured in WAVE2-CAL-RUN (progress.log of calibration-run-w2), by range.
+// Cost basis (design §4). L-R9-2 (CONTROL-RESULT-9 7ac58c41; DECISIONS 08:51): c measured on THIS code (wave3-source
+// replicate: RefStream -> refSource -> S.Overlaps), single thread, nice 19, non-calibration streams 901..912, reps 0..2
+// at n = 2e6 (a25-8-build-notes/lr92/bench-w3.out). c = the highest of the 3 reps, rounded up to 2 significant digits;
+// Lehmer-52 uses the control round's higher independent measurement (5.5-6.1e-7 vs 5.23-5.41e-7 here). The 1.25 margin
+// is applied on top (costEstimate). The WAVE2-CAL-RUN basis understated Lehmer about 5x (1.12e-7).
+export const C_MEASURED = Object.freeze({
+  'randomInt/overlaps/min-0-max-2': 5.0e-8, 'randomInt/overlaps/min-1-max-7': 3.6e-8, 'randomInt/overlaps/min-1-max-38': 3.6e-8,
+  'randomInt/overlaps/min-1-max-53': 3.8e-8, 'randomInt/overlaps/min-0-max-100': 3.7e-8, 'randomInt/overlaps/min-0-max-2147483649': 5.7e-8,
+  'randomInt/overlaps/min-0-max-4294967296': 2.7e-8, 'randomInt/overlaps/min-0-max-38': 4.2e-8, 'randomInt/overlaps/min-0-max-54': 3.9e-8,
+  'randomInt/overlaps/min-0-max-4294967297': 7.3e-8, 'randomInt/overlaps/min-0-max-281474976710656': 3.8e-8, 'shuffle/overlaps/lehmer-52': 6.1e-7,
+});
 export function cPerOutcome(e) {
-  if (e.src === 'lehmer') return 1.12e-7;
-  if (e.r === 2 ** 31 + 1) return 5.9e-8; if (e.r === 2 ** 32) return 3.0e-8; if (e.r === 2 ** 48) return 3.6e-8; if (e.r === 2 ** 32 + 1) return 6.7e-8;
-  return 3.8e-8;
+  const c = C_MEASURED[e.id];
+  if (typeof c !== 'number') throw new Error(`cost basis: no measured c for ${e.id}`);
+  return c;
 }
-export const COST_BASIS = 'df-design-v3-wave3 §4: R x n_cal x c x 1.25; c from WAVE2-CAL-RUN serial rows (3.8e-8 small r, 5.9e-8 2^31+1, 3.0e-8 2^32, 3.6e-8 2^48, 6.7e-8 2^32+1, 1.12e-7 Lehmer-52); not measured on the wave-3 code';
+export const COST_BASIS = 'df-design-v3-wave3 §4: R x n_cal x c x 1.25; c measured on the wave-3 code (L-R9-2): single thread, nice 19, streams 901..912, 3 reps x 2e6 outcomes, max rep rounded up (2.7e-8 .. 7.3e-8 randomInt, 6.1e-7 Lehmer-52 = control-round upper bound); see a25-8-build-notes/lr92/bench-w3.out';
 export function dryRun(argv) {
   const { R, idx } = parseRun(argv); const mc = loadMcal(argv); const { cap_core_h } = L.parseCap(argv);
   const rows = idx.map((i) => { const e = ENTRIES[i]; const n = mCalFor(e, mc); const lc = layoutCheck(e, n);
