@@ -72,17 +72,26 @@ export function keylessView(runRun, mirrorDir, run_id) {
   // L-R6-1 (CONTROL-RESULT-6): a session tail is RECORDED as dropped when a later session in the view emitted
   // events-tail-dropped with count = all tails of the sessions before it (readLog's count is cumulative). Such lines
   // were never acted on and the chain says so; they are not stray. Everything else outside the view is unverified.
-  const isRec = new Set();
+  const isRec = new Set(); const substituted = [];
   for (const ev of events) {
     if (ev.o.kind !== 'events-tail-dropped') continue;
     const before = tails.filter((t) => t.s < ev.s); const cum = before.reduce((a, t) => a + t.count, 0);
+    // L-R8-1 (CoS 05:52): every tail the record names must be on disk with the same {s, side, bytes, sha256}; a
+    // missing, shortened, re-torn or replaced tail (any bytes) is reported on its own, not only by losing "recorded".
+    if (Array.isArray(ev.o.tails)) {
+      const disk = before.flatMap((t) => t.digests);
+      for (const rt of ev.o.tails) {
+        const d = disk.find((x) => rt && x.s === rt.s && x.side === rt.side);
+        if (!d || d.bytes !== rt.bytes || d.sha256 !== rt.sha256) substituted.push({ seq: ev.o.seq, s: rt?.s, side: rt?.side, recorded: rt?.sha256 ?? null, disk: d?.sha256 ?? null });
+      }
+    }
     // O-R7-1: when the record carries the tail digests (every session written from b-next on does), they must equal the
     // tails now on disk; a substituted tail is then not recorded, so its lines are unverified (HOLD when keyless).
     const digestsOk = !('tails' in ev.o) || JSON.stringify(ev.o.tails) === JSON.stringify(before.flatMap((t) => t.digests));
     if (cum > 0 && ev.o.count === cum && digestsOk && before.every((t) => t.inView)) for (const t of before) isRec.add(t.s);
   }
   for (const t of tails) { for (const x of t.lines) (isRec.has(t.s) ? recorded : unverified).push(x); if (!isRec.has(t.s)) unparsable.push(...t.junk); }
-  return { events, unverified, recorded, unparsable, diverged };
+  return { events, unverified, recorded, unparsable, diverged, substituted };
 }
 // Key file state, keyless: intact = 0400 regular 32 B, not all zero; zeroed = 32 B all zero (step 3 overwrite done);
 // absent; unexpected = anything else (symlink, other size, nlink > 1). The bytes read for the zero test are wiped.
@@ -191,6 +200,9 @@ export function closeOutState(runDir, keyPath, { mirrorDir, run_id, mutate = tru
     if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return hold('marker-invalid', { detail: `key-destroyed.unsigned.json is ${marker === null ? 'null' : Array.isArray(marker) ? 'an array' : typeof marker}, not an object` });
   }
   if (view.diverged) return hold('events-diverged', { detail: 'local and mirror EVENTS differ before the tail' });
+  // L-R8-1 (CoS 05:52): a recorded dropped tail that is missing or whose bytes/sha256 differ from the record is a HOLD
+  // before any key check (tampering after the fact; the record and the disk no longer agree).
+  if (view.substituted.length) return hold('tail-substituted', { detail: view.substituted.map((x) => `events-tail-dropped seq ${x.seq}: s${x.s} ${x.side} recorded ${String(x.recorded).slice(0, 12)} disk ${x.disk === null ? 'missing' : x.disk.slice(0, 12)}`).join('; ') });
   let stray = view.unverified.filter((x) => CLOSE_KINDS.has(x.o.kind));
   // L-R6-1 (b): a crash between the local and the mirror append of key-destroyed (key already unlinked). When the only
   // stray close-out line is one LOCAL-only key-destroyed (the append order is local, then mirror) with the next seq, in

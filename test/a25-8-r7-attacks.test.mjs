@@ -94,5 +94,26 @@ test('O-R7-1: a substituted dropped tail (same count, other bytes) is no longer 
   const forged = `${JSON.stringify({ seq: n, run_id: r.plan.run_id, boot_id: 'boot-1', kind: 'key-destroyed', composition_sha256: 'x' })}\t${'c'.repeat(64)}`;
   put(lfOld, [...L.slice(0, n), forged]);
   const v = r.view(); assert.equal(v.recorded.length, 0); assert.equal(v.unverified.length, 1);
-  isHold(r.cli('resume'));
+  isHold(r.cli('resume'), 'tail-substituted'); // L-R8-1 (CoS 05:52): named before the close-out-unverified check
+});
+// L-R8-1 (CoS 05:52, CONTROL-RESULT-8): the controller's otherTorn, completeHb and removedTail cases; each was
+// complete / signed-not-reverified before. Each recorded tail must match the disk, else HOLD tail-substituted.
+const tailCase = (tag, mutate) => { const { r, lfOld } = aShape(tag); const L = linesOf(lfOld); const n = linesOf(join(r.mirrorDir, lfOld.split('/').at(-1))).length; mutate({ r, lfOld, L, n }); return r; };
+test('L-R8-1: a recorded tail replaced by another torn fragment is a HOLD tail-substituted', () => {
+  const r = tailCase('t1', ({ lfOld, L, n }) => writeFileSync(lfOld, `${L.slice(0, n).join('\n')}\n{"seq":${n},"kind":"hb"`));
+  const v = r.view(); assert.equal(v.substituted.length, 1); assert.equal(v.substituted[0].side, 'local');
+  isHold(r.cli('resume'), 'tail-substituted'); assert.equal(existsSync(r.hold), true);
+});
+test('L-R8-1: a recorded tail replaced by a complete hb line is a HOLD tail-substituted', () => {
+  const r = tailCase('t2', ({ r, lfOld, L, n }) => put(lfOld, [...L.slice(0, n), `${JSON.stringify({ seq: n, run_id: r.plan.run_id, boot_id: 'boot-1', kind: 'hb', t_mono_ns: '1' })}\t${'d'.repeat(64)}`]));
+  assert.equal(r.view().substituted.length, 1);
+  isHold(r.cli('resume'), 'tail-substituted');
+});
+test('L-R8-1: a deleted recorded tail is a HOLD tail-substituted (disk missing)', () => {
+  const r = tailCase('t3', ({ lfOld, L, n }) => put(lfOld, L.slice(0, n)));
+  const v = r.view(); assert.equal(v.substituted.length, 1); assert.equal(v.substituted[0].disk, null);
+  const res = r.cli('resume'); isHold(res, 'tail-substituted'); assert.match(res.out.detail ?? '', /missing/);
+});
+test('L-R8-1 control: an untouched recorded tail is not substituted and finalizes in-session', () => {
+  const { r } = aShape('t0'); assert.deepEqual(r.view().substituted, []); assert.equal(r.cli('resume').out?.signoff, 'in-session');
 });

@@ -69,7 +69,8 @@ test('L-R6-1 (a): a session tail longer than the recorded count is not recorded 
   // (a second whole line in either copy would be a divergence: HOLD events-diverged, also named)
   appendFileSync(lfOld, '{"seq":');
   const v = r.view(); assert.equal(v.diverged, false); assert.equal(v.recorded.length, 0); assert.equal(v.unverified.length, 1);
-  const c = r.cli('resume'); assert.equal(c.out.status, 'hold'); assert.equal(c.out.why, 'close-out-unverified');
+  // L-R8-1 (CoS 05:52): the recorded tail's bytes changed, so the HOLD is now named tail-substituted (checked first)
+  const c = r.cli('resume'); assert.equal(c.out.status, 'hold'); assert.equal(c.out.why, 'tail-substituted');
 });
 test('L-R6-1 (b): crash between the local and the mirror append of key-destroyed (key unlinked) -> unsigned-marker, pending sign-off, stable', () => {
   const r = newRun('b3'); assert.equal(r.cli('resume').out?.finalized, true);
