@@ -42,10 +42,11 @@ export const M1_MARGIN_S = 2 * 60 + 30;
 // from a child's silence, so a real helper hang still reaches watch_w_s of running time. On such a gap every in-flight
 // part's silence deadline is extended by the gap and a 'pause' line is written (MACed, chained). Caps: one pause >
 // single_cap_s, or cumulative pauses > cum_frac of the run's wall time once that wall time is >= cum_min_run_wall_s
-// (CoS 20:30 CET amendment: before 10 h only the single cap applies), set HOLD-FOR-REVIEW (never silent). A pause is
+// (CoS 20:30 CET amendment: before 10 h only the single cap applies; CoS 22:15 CET, E-R18-2: cum_frac 0.50, the measured
+// host pause fraction was 34.8 %), set HOLD-FOR-REVIEW (never silent). A pause is
 // not a 'finding' (never counts against the start-gate finding budget). Kept OUT of TIMING: TIMING is pinned in the
 // plan and its digest, which this ruling leaves unchanged.
-export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.10, cum_min_run_wall_s: 36000 });
+export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.50, cum_min_run_wall_s: 36000 });
 export const C3_CAP = 4; // e5.4 P2: the 4th clock-gap line in one part sets HOLD-FOR-REVIEW
 const NS = 1000000000n;
 

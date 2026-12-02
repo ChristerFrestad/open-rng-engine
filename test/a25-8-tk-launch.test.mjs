@@ -154,7 +154,7 @@ test('R18 F3: the worker owns <run-dir>/heartbeat.log (start ... stop for each s
   const x = await launched('hb'); const cli = fakeCli({ failOrd: [1] });
   await assert.rejects(W(x, { startOrResume: cli.fn, runTk: fakeTk(2, []) }), /HOLD/);
   const t = readFileSync(join(x.runDir, 'heartbeat.log'), 'utf8').trim().split('\n');
-  assert.match(t[0], /^\d{4}-\d\d-\d\dT\S+Z pid=\d+ start interval_ms=1000 gap_ms=2500$/); assert.match(t.at(-1), / stop$/);
+  assert.match(t[0], /^\d{4}-\d\d-\d\dT\S+Z pid=\d+ start interval_ms=1000 gap_ms=2500$/); assert.match(t.at(-1), / stop pauses=0 pause_total_s=0 pause_frac=0 pause_longest_s=0$/);
   assert.deepEqual({ ...L.HB_RULE }, { intervalMs: 1000, gapMs: 2500, okEveryMs: 60000, maxBytes: 1048576 });
 });
 
@@ -164,11 +164,12 @@ test('R18 F3: startHeartbeat logs a GAP at once on a monotonic jump, an ok line 
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   t += 10; await wait(40); t += 5000; await wait(40); t += 1000; await wait(40);
   const early = readFileSync(f, 'utf8');
-  assert.match(early, /^W pid=\d+ GAP gap_ms=5000$/m, early); assert.match(early, /^W pid=\d+ ok ticks=\d+ max_gap_ms=5000$/m, early);
+  assert.match(early, /^W pid=\d+ GAP gap_ms=5000$/m, early); assert.match(early, /^W pid=\d+ ok ticks=\d+ max_gap_ms=5000 pauses=1 /m, early);
   for (let i = 0; i < 12; i++) { t += 3000; await wait(25); }
+  const sm = hb.summary(); assert.equal(sm.count, 13); assert.equal(sm.longest_ms, 5000);
   hb.stop();
   const all = (existsSync(`${f}.1`) ? readFileSync(`${f}.1`, 'utf8') : '') + readFileSync(f, 'utf8');
-  assert.match(all, /^W pid=\d+ GAP gap_ms=3000$/m); assert.match(all, / stop$/m);
+  assert.match(all, /^W pid=\d+ GAP gap_ms=3000$/m); assert.match(all, / stop pauses=\d+ /m);
   assert.ok(existsSync(`${f}.1`), 'rotated'); assert.ok(!existsSync(`${f}.2`), 'one old copy only');
   assert.ok(readFileSync(f).length <= 400 + 200);
 });
@@ -360,4 +361,32 @@ test('parseArgs accepts prepare-clone; the default cpus is 2-7 and TK_CPUS must 
   assert.equal(L.DEFAULT_CPUS, '2-7');
   const { d, runDir, mirrorDir } = dirs('cpus'); const before = tree(d);
   await assert.rejects(L.start({ runDir, mirrorDir, env: { TK_CPUS: '0-7;rm' }, deps: { cloneState: cloneOk, spawnSync: cleanGit(), checkPh0: ph0Ok, noSpawn: true } }), /bad TK_CPUS/); assert.deepEqual(tree(d), before);
+});
+
+// E-R18-2 (d): the pause summary (count, total s, fraction, longest) rides on every ok line and stop line, is kept in
+// <run-dir>/pause-summary.json (cumulative across worker sessions) and is printed by the watchdog status output.
+test('E-R18-2: ok/stop lines carry the pause summary; pause-summary.json is cumulative across sessions; watchdog prints it', async () => {
+  const d = mkdtempSync(join(SCR, 'hbs-')); const f = join(d, 'heartbeat.log'); const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let t = 0; const mk = () => L.startHeartbeat(f, { intervalMs: 10, okEveryMs: 100, mono: () => t, wall: () => 'W' });
+  let hb = mk();
+  t += 1000; await wait(30); t += 9000; await wait(30); t += 90000; await wait(30); t += 100000; await wait(30); t += 1000; await wait(30);
+  // gaps: 9000, 90000, 100000 (1000-ms steps are no gap): count 3, total 199 s, longest 100 s
+  hb.stop();
+  const lines = readFileSync(f, 'utf8').trim().split('\n');
+  assert.match(lines.find((l) => / ok ticks=/.test(l)), / ok ticks=\d+ max_gap_ms=\d+ pauses=\d+ pause_total_s=[\d.]+ pause_frac=[\d.]+ pause_longest_s=[\d.]+$/);
+  const stop = lines.at(-1); assert.match(stop, / stop pauses=3 pause_total_s=199 pause_frac=0\.\d+ pause_longest_s=100$/, stop);
+  const s1 = JSON.parse(readFileSync(join(d, 'pause-summary.json'), 'utf8'));
+  assert.deepEqual([s1.count, s1.total_s, s1.longest_s], [3, 199, 100]); assert.equal(s1.elapsed_ms, 201000); assert.equal(s1.fraction, Math.round((199000 / 201000) * 10000) / 10000);
+  // a second worker session adds to it (fraction over the cumulative elapsed time)
+  t = 0; hb = mk(); t += 1000; await wait(30); t += 49000; await wait(30); hb.stop();
+  const s2 = JSON.parse(readFileSync(join(d, 'pause-summary.json'), 'utf8'));
+  assert.deepEqual([s2.count, s2.total_s, s2.longest_s], [4, 248, 100]); assert.equal(s2.elapsed_ms, 251000);
+  assert.equal(s2.fraction, Math.round((248000 / 251000) * 10000) / 10000);
+  const line = L.pauseSummaryLine(d); assert.match(line, /^pause-summary: pauses=4 total_s=248 fraction=0\.\d+ longest_s=100 elapsed_s=251 updated=W$/);
+  assert.equal(L.pauseSummaryLine(join(d, 'nowhere')), null);
+  // the watchdog CLI prints it (a run-dir with a record and a done state: act false, exit 0)
+  const rd = join(d, 'run'); mkdirSync(rd); writeFileSync(join(rd, 'launch-record.json'), JSON.stringify({ cpus: '2-7' })); writeFileSync(join(rd, 'tk-state.json'), JSON.stringify({ status: 'done' }));
+  writeFileSync(join(rd, 'pause-summary.json'), readFileSync(join(d, 'pause-summary.json')));
+  const r = spawnSync(process.execPath, [join(process.cwd(), 'verification/ops/a25-8-tk-launch.mjs'), 'watchdog', '--run-dir', rd, '--cpus', '2-7'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`); assert.match(r.stdout, /^watchdog: why=tk-done act=false/m); assert.match(r.stdout, /^pause-summary: pauses=4 total_s=248 fraction=0\.\d+ longest_s=100 /m);
 });

@@ -142,7 +142,18 @@ const P = (root) => ({
 export const HB_RULE = Object.freeze({ intervalMs: 1000, gapMs: 2500, okEveryMs: 60_000, maxBytes: 1 << 20 });
 export function startHeartbeat(file, { intervalMs = HB_RULE.intervalMs, gapMs = HB_RULE.gapMs, okEveryMs = HB_RULE.okEveryMs, maxBytes = HB_RULE.maxBytes,
   mono = () => Number(process.hrtime.bigint() / 1000000n), wall = () => new Date().toISOString() } = {}) {
+  // E-R18-2 (d): pause summary (count, total s, fraction of the elapsed monotonic time, longest), cumulative across worker
+  // sessions through <file dir>/pause-summary.json; on every ok line and at stop. Advisory, for the hourly routine.
+  const sumFile = join(dirname(file), 'pause-summary.json');
+  let base = { count: 0, total_ms: 0, longest_ms: 0, elapsed_ms: 0 };
+  try { const b = JSON.parse(readFileSync(sumFile, 'utf8')); if ([b.count, b.total_ms, b.longest_ms, b.elapsed_ms].every(Number.isFinite)) base = b; } catch { /* first session */ }
   let last = mono(), lastOk = last, ticks = 0, maxGap = 0;
+  const t0 = last; let pc = 0, pt = 0, pl = 0;
+  const summary = () => {
+    const elapsed = base.elapsed_ms + (last - t0), total = base.total_ms + pt;
+    return { count: base.count + pc, total_ms: total, total_s: Math.round(total / 10) / 100, longest_ms: Math.max(base.longest_ms, pl), longest_s: Math.round(Math.max(base.longest_ms, pl) / 10) / 100, elapsed_ms: elapsed, fraction: elapsed > 0 ? Math.round((total / elapsed) * 10000) / 10000 : 0 };
+  };
+  const saveSummary = () => { try { const s = summary(); writeFileSync(`${sumFile}.tmp`, JSON.stringify({ ...s, updated_iso: wall() })); renameSync(`${sumFile}.tmp`, sumFile); return s; } catch { return summary(); } };
   const line = (s) => {
     try {
       let size = 0; try { size = statSync(file).size; } catch { /* new file */ }
@@ -153,11 +164,11 @@ export function startHeartbeat(file, { intervalMs = HB_RULE.intervalMs, gapMs = 
   line(`start interval_ms=${intervalMs} gap_ms=${gapMs}`);
   const iv = setInterval(() => {
     const now = mono(); const gap = now - last; last = now; ticks += 1; if (gap > maxGap) maxGap = gap;
-    if (gap > gapMs) line(`GAP gap_ms=${gap}`);
-    if (now - lastOk >= okEveryMs) { line(`ok ticks=${ticks} max_gap_ms=${maxGap}`); lastOk = now; ticks = 0; maxGap = 0; }
+    if (gap > gapMs) { pc += 1; pt += gap; if (gap > pl) pl = gap; line(`GAP gap_ms=${gap}`); }
+    if (now - lastOk >= okEveryMs) { const s = saveSummary(); line(`ok ticks=${ticks} max_gap_ms=${maxGap} pauses=${s.count} pause_total_s=${s.total_s} pause_frac=${s.fraction} pause_longest_s=${s.longest_s}`); lastOk = now; ticks = 0; maxGap = 0; }
   }, intervalMs);
   iv.unref?.();
-  return { stop: () => { clearInterval(iv); line('stop'); }, tick: () => iv };
+  return { stop: () => { clearInterval(iv); const s = saveSummary(); line(`stop pauses=${s.count} pause_total_s=${s.total_s} pause_frac=${s.fraction} pause_longest_s=${s.longest_s}`); }, tick: () => iv, summary };
 }
 function writeOnce(path, text) { const fd = openSync(path, 'wx', 0o600); try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); } }
 function writeAtomic(path, text) { const tmp = `${path}.tmp`; writeFileSync(tmp, text, { mode: 0o600 }); const fd = openSync(tmp, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } renameSync(tmp, path); }
@@ -296,6 +307,14 @@ export function spawnLogged(argv, { cwd, logFile, spawn: spawnFn = spawn, now = 
   } finally { closeSync(fd); }
 }
 
+// E-R18-2 (d): one status line for the hourly routine from <run-dir>/pause-summary.json (written by the worker heartbeat), or null.
+export function pauseSummaryLine(runDir) {
+  try {
+    const b = JSON.parse(readFileSync(join(runDir, 'pause-summary.json'), 'utf8'));
+    return `pause-summary: pauses=${b.count} total_s=${b.total_s} fraction=${b.fraction} longest_s=${b.longest_s} elapsed_s=${Math.round(b.elapsed_ms / 1000)} updated=${b.updated_iso}`;
+  } catch { return null; }
+}
+
 // ---- watchdog (keyless) -----------------------------------------------------------------------------------------------
 // Returns { act, why, explain, alert, ... }. alert is a string (the CLI prints `ALERT: ...` and exits 2) when a human must look: the root is
 // running but nothing is alive and nothing was launched, or the root is on HOLD, or a launch record has no state.
@@ -369,6 +388,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       const r = tkWake({ runDir: o.runDir, cpus: o.cpus, seams, dryRun: o.dryRun });
       out(r);
       process.stdout.write(`watchdog: why=${r.why} act=${r.act}${r.dryRun ? ' (dry-run)' : ''}: ${r.explain}\n`);
+      { const ps = pauseSummaryLine(o.runDir); if (ps) process.stdout.write(`${ps}\n`); }
       if (r.alert) { process.stdout.write(`ALERT: ${r.alert}\n`); process.exitCode = 2; }
     } catch (e) { process.stdout.write(`ALERT: watchdog could not decide: ${e.message}\n`); process.exitCode = 3; }
   } else done(work(o));

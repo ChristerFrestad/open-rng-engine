@@ -124,15 +124,15 @@ reg("T-PAUSE (d') both jumps seen by ONE tick (the r9-npmtest-2 interleaving): o
 });
 
 // R18 F2 (CoS 20:15 CET) supersedes the old (f) 'dm +6 min => FINDING' (C1 band): a 6 min supervisor tick gap is a host
-// pause and the helper's deadline is extended (no FINDING). CoS 20:30: the run's wall time is < 10 h, so the 10 % cap is
-// not evaluated (6 min is > 10 % of it) and the run completes: the below-threshold side of the 10 h floor.
+// pause and the helper's deadline is extended (no FINDING). CoS 20:30: the run's wall time is < 10 h, so the cumulative cap
+// is not evaluated (6 min is > 50 % of a few seconds of run wall) and the run completes: the below side of the 10 h floor.
 reg('T-PAUSE (f) dm +6 min (in [W, G)) early in a run: a PAUSE line, deadline extended, no cap before 10 h of run wall, completes', async () => {
   const d = fresh(); const r = await session({ d, gate: true, ticks: [[6n * MIN, 360000], 'release'] });
   assert.equal(r.status, 'complete', JSON.stringify(r));
   assert.equal(kinds(d, 'clock-gap').length, 0);
   const pz = kinds(d, 'pause'); assert.equal(pz.length, 1); assert.equal(pz[0].cap, null); assert.equal(pz[0].extended.length, 1);
   assert.ok(pz[0].gap_ms >= 360000 && pz[0].wall_gap_ms >= 360000);
-  assert.ok(pz[0].run_wall_ms < PAUSE_RULE.cum_min_run_wall_s * 1000 && pz[0].cum_pause_ms > PAUSE_RULE.cum_frac * pz[0].run_wall_ms, 'over 10 %, but under the 10 h floor');
+  assert.ok(pz[0].run_wall_ms < PAUSE_RULE.cum_min_run_wall_s * 1000 && pz[0].cum_pause_ms > PAUSE_RULE.cum_frac * pz[0].run_wall_ms, 'over the cap fraction, but under the 10 h floor');
   assert.equal(kinds(d, 'hold-for-review').length, 0); assert.equal(kinds(d, 'finding').length, 0);
 });
 
@@ -197,18 +197,26 @@ reg('T-PAUSE (m) R18 F2: a real helper hang with no tick gap (11 x 29 s) is stil
   assert.ok(kinds(d, 'finding').some((o) => o.cause === 'watchdog-timeout'));
 });
 
-// (n): past the 10 h floor (a pure +10 h wall step), eight 550 s pauses: the 8th takes the total over 10 % of the run wall
-// time (4400 s > 4040 s; the 7th is 3850 s <= 3985 s) => HOLD-FOR-REVIEW: the above-threshold side (CoS 20:30).
-reg('T-PAUSE (n) R18 F2: run wall >= 10 h, cumulative pauses > 10 % of it => HOLD-FOR-REVIEW (not a silent extension)', async () => {
-  const P550 = [550n * S, 550000];
-  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 36000000], ...Array.from({ length: 8 }, () => P550), 'release'] });
+// (n)/(n2): past the 10 h floor (a pure +10 h wall step), 599 s pauses (each < G, so each only extends). After k pauses the
+// run wall is 36000 + 599 k s and the total 599 k s: the total passes 50 % of the run wall at k = 61 (60: 35940 s <= 35970 s).
+// (n): 61 pauses => the 61st is the cumulative cap => HOLD-FOR-REVIEW (above 50 %; E-R18-2); (n2): 60 pauses => none (below 50 %).
+const P599 = [599n * S, 599000];
+reg('T-PAUSE (n) E-R18-2: run wall >= 10 h, cumulative pauses > 50 % of it => HOLD-FOR-REVIEW (not a silent extension)', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 36000000], ...Array.from({ length: 61 }, () => P599), 'release'] });
   assert.equal(r.status, 'hold-for-review', JSON.stringify(r));
-  const pz = kinds(d, 'pause'); assert.equal(pz.length, 8);
-  assert.deepEqual(pz.map((p) => p.cap), [null, null, null, null, null, null, null, 'cumulative']);
+  const pz = kinds(d, 'pause'); assert.equal(pz.length, 61);
+  assert.deepEqual(pz.map((p) => p.cap), [...Array(60).fill(null), 'cumulative']);
   assert.ok(pz.every((p) => p.run_wall_ms >= PAUSE_RULE.cum_min_run_wall_s * 1000));
-  assert.ok(pz[7].cum_pause_ms > PAUSE_RULE.cum_frac * pz[7].run_wall_ms && pz[6].cum_pause_ms <= PAUSE_RULE.cum_frac * pz[6].run_wall_ms);
-  assert.deepEqual(kinds(d, 'hold-for-review').map((h) => h.clock_gap_seqs), [[pz[7].seq]]);
-  assert.equal(kinds(d, 'finding').length, 0, 'both pauses extended the deadline');
+  assert.ok(pz[60].cum_pause_ms > PAUSE_RULE.cum_frac * pz[60].run_wall_ms && pz[59].cum_pause_ms <= PAUSE_RULE.cum_frac * pz[59].run_wall_ms);
+  assert.deepEqual(kinds(d, 'hold-for-review').map((h) => h.clock_gap_seqs), [[pz[60].seq]]);
+  assert.equal(kinds(d, 'finding').length, 0, 'every pause extended the deadline');
+});
+reg('T-PAUSE (n2) E-R18-2: run wall >= 10 h, cumulative pauses at 49.97 % (60 x 599 s) => no cap, the run completes', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, ticks: [[0n, 36000000], ...Array.from({ length: 60 }, () => P599), 'release'] });
+  assert.equal(r.status, 'complete', JSON.stringify(r));
+  const pz = kinds(d, 'pause'); assert.equal(pz.length, 60); assert.ok(pz.every((p) => p.cap === null));
+  assert.ok(pz[59].cum_pause_ms > 0.49 * pz[59].run_wall_ms && pz[59].cum_pause_ms <= PAUSE_RULE.cum_frac * pz[59].run_wall_ms, 'just under 50 %');
+  assert.equal(kinds(d, 'hold-for-review').length, 0); assert.equal(kinds(d, 'finding').length, 0);
 });
 
 test('R18 F2 pauseTick unit: extension by the gap (never past now), single cap, cumulative cap, cap deferred to case 2', () => {
@@ -221,12 +229,15 @@ test('R18 F2 pauseTick unit: extension by the gap (never past now), single cap, 
   { const l = { lastMono: 199n * S }; const { ctx } = mk(new Map([['a', l]]), 0, 0); pauseTick(ctx, 60n * S, 60000, 200n * S, 10_000_000, true); assert.equal(l.lastMono, 200n * S, 'never past now'); }
   { const { ctx, out } = mk(new Map(), 0, 0); const o = pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 1e9, true); assert.equal(o.cap, 'single'); assert.deepEqual(out.at(-1).clock_gap_seqs, [1]); }
   { const { ctx, out } = mk(new Map(), 0, 0); const o = pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 1e9, false); assert.equal(o.cap, 'single'); assert.equal(out.length, 1, 'dm >= G: case 2 sets the HOLD-FOR-REVIEW'); }
-  // CoS 20:30 10 h floor, both sides: the same cumulative total over 10 % is no cap 1 ms before 10 h of run wall, a cap at 10 h
-  { const { ctx, out } = mk(new Map(), 4_000_000, 0); const o = pauseTick(ctx, 51n * S, 51000, 99000n * S, 35_999_999, true); assert.equal(o.cap, null); assert.equal(out.length, 1); }
-  { const { ctx, out } = mk(new Map(), 4_000_000, 0); const o = pauseTick(ctx, 51n * S, 51000, 99000n * S, 36_000_000, true); assert.equal(o.cap, 'cumulative'); assert.equal(out.at(-1).kind, 'hold-for-review'); }
+  // CoS 20:30 10 h floor, both sides: a cumulative total over 50 % is no cap 1 ms before 10 h of run wall, a cap at 10 h
+  { const { ctx, out } = mk(new Map(), 18_000_000, 0); const o = pauseTick(ctx, 51n * S, 51000, 99000n * S, 35_999_999, true); assert.equal(o.cap, null); assert.equal(out.length, 1); }
+  { const { ctx, out } = mk(new Map(), 18_000_000, 0); const o = pauseTick(ctx, 51n * S, 51000, 99000n * S, 36_000_000, true); assert.equal(o.cap, 'cumulative'); assert.equal(out.at(-1).kind, 'hold-for-review'); }
+  // E-R18-2 50 % boundary at the floor: total exactly 50 % is no cap (strictly greater), 1 ms more is
+  { const { ctx } = mk(new Map(), 17_949_000, 0); assert.equal(pauseTick(ctx, 51n * S, 51000, 99000n * S, 36_000_000, true).cap, null); }
+  { const { ctx } = mk(new Map(), 17_949_001, 0); assert.equal(pauseTick(ctx, 51n * S, 51000, 99000n * S, 36_000_000, true).cap, 'cumulative'); }
   { const { ctx } = mk(new Map(), 0, 0); assert.equal(pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 3_601_000, true).cap, 'single', 'the single cap applies before 10 h'); }
   assert.deepEqual(TIMING, { tick_s: 5, watch_w_s: 300, gap_g_s: 600, slack_s: 30, back_s: 1, hb_interval_s: 60 }, 'TIMING (plan-pinned) unchanged');
-  assert.deepEqual({ ...PAUSE_RULE }, { tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.1, cum_min_run_wall_s: 36000 });
+  assert.deepEqual({ ...PAUSE_RULE }, { tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.5, cum_min_run_wall_s: 36000 });
   assert.ok(KINDS.includes('pause'));
 });
 
@@ -290,6 +301,8 @@ const MUT = [
   { id: 'M-A8-174a', kills: ['j'], edits: [["if (ctx.hfr) { emit({ kind: 'refused', why: 'hold-for-review', session });", "if (ctx.hfr && false) { emit({ kind: 'refused', why: 'hold-for-review', session });"], ["const canStart = () => !ctx.haltRun && !ctx.hfr && !ctx.stopReq;", "const canStart = () => !ctx.haltRun && !ctx.stopReq;"], ["if (ctx.hfr) { p.status = 'paused'; return; }", "if (false) { p.status = 'paused'; return; }"]] }, // all three HFR start gates removed (each alone is covered by the others)
   { id: 'M-A8-R18a', kills: ['k'], edits: [["if (extend) for (const l of ctx.live.values())", "if (false) for (const l of ctx.live.values())"]] }, // R18 F2: no extension on a tick gap
   { id: 'M-A8-R18e', kills: ['f'], edits: [["runWall >= PAUSE_RULE.cum_min_run_wall_s * 1000 && cum >", "cum >"]] }, // CoS 20:30: no 10 h floor
+  { id: 'M-A8-R18f', kills: ['n2'], edits: [["cum_frac: 0.50, cum_min", "cum_frac: 0.10, cum_min"]] }, // E-R18-2: the old 10 % cap
+  { id: 'M-A8-R18g', kills: ['n'], edits: [["cum_frac: 0.50, cum_min", "cum_frac: 0.90, cum_min"]] }, // E-R18-2: a cap that never trips in the test
   { id: 'M-A8-R18b', kills: ['n'], edits: [["if (cap && extend) setHfr(ctx, [o.seq]);", ""]] }, // R18 F2: caps silently extend
   { id: 'M-A8-R18c', kills: ['m'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) pauseTick(", "if (dm > 0n) pauseTick("]] }, // R18 F2: a pause read from ordinary ticks (a hang extended away)
   { id: 'M-A8-R18d', kills: ['k'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) pauseTick(", "if (false) pauseTick("]] }, // R18 F2: no pause detection
