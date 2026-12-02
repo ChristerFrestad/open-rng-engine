@@ -13,7 +13,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STOP_REASONS } from '../harness/a25-8-stop-decision.mjs';
 import { eventsView } from './a25-8-resume-watchdog.mjs';
-import { closeOutState, keyFileState, tmpName, cleanStaleTmp } from './a25-8-closeout.mjs';
+import { closeOutState, keyFileState, tmpName, cleanStaleTmp, recordKeylessHold } from './a25-8-closeout.mjs';
+import { EventsError } from '../harness/a25-8-events.mjs';
 import { acquireRunLock, layout } from '../harness/a25-8-supervisor.mjs';
 // The K-b key path (same as a25-8-key.mjs keyPath; that module is loaded lazily with the grant).
 export const keyPathOf = (runDir, run_id) => join(runDir, 'keys', `${run_id}.key`);
@@ -142,12 +143,21 @@ export async function startOrResume(o, deps = null) {
         destroy: (onStep) => d.destroyKey(o.runDir, plan.run_id, onStep),
         step: (p) => d.finalizeStep?.(p),
       };
+      // obs-1 (CONTROL-RESULT-6): a log that fails verification at session start (key intact) is a named HOLD, not a raw
+      // throw: nothing was written by the session, the key is kept, run/keyless-hold.json makes it terminal.
+      const named = (e) => {
+        if (!(e instanceof EventsError) || !e.atRead) throw e;
+        const why = /^mac/.test(e.why) ? 'events-mac-invalid' : 'events-invalid';
+        recordKeylessHold(o.runDir, why, e.why, 'intact');
+        return { status: 'hold', why, detail: e.why, keyless: true };
+      };
       let r;
       try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize, onCtx: (c) => { ctxRef = c; } }); }
+      catch (e) { return named(e); }
       finally { process.removeListener('SIGTERM', onTerm); }
       if (r.status === 'finalized') return { status: 'complete', session: r.session, finalized: true, key_destroyed: true, composition_sha256: r.composition_sha256 };
       if (r.status === 'complete') {
-        const f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize });
+        let f; try { f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize }); } catch (e) { return named(e); }
         return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null, ...(f.status === 'finalized' ? {} : { why: f.why ?? null }) };
       }
       return { status: r.status, why: r.why ?? null, session: r.session ?? null };

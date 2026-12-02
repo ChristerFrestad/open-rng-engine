@@ -241,7 +241,9 @@ export function acquireRunLock(lockPath, boot_now) {
 
 async function sessionBody(cx) {
   const { plan, seams, io, L, mac, mono, boot_now } = cx;
-  const log = readLog(mac, L, plan.run_id, plan.plan_digest, io);
+  // obs-1 (CONTROL-RESULT-6): an EVENTS log that does not verify at session start (MAC, chain, mirror) is tagged so the
+  // CLI names it (HOLD events-mac-invalid / events-invalid); nothing has been written in this session yet.
+  let log; try { log = readLog(mac, L, plan.run_id, plan.plan_digest, io); } catch (e) { if (e instanceof EventsError) e.atRead = true; throw e; }
   const ls = logState(log.lines);
   const session = log.nextSession;
   const evLocal = io.openAppend(L.events(session)), evMirror = io.openAppend(L.mevents(session));

@@ -159,6 +159,10 @@ export function verifyCloseOut({ events, compositionSha256, keyState, marker }) 
 //                                    written to run/closeout-pending-signoff.json): the composition does not count as
 //                                    evidence until control signs it off (CoS 01:22, M-R5-1 (c)).
 //   { state: 'hold', why }           a named keyless HOLD (run/keyless-hold.json), never a raw error
+// obs-1: a keyless HOLD recorded by the CLI for a log that does not verify with the key intact (first write wins).
+export function recordKeylessHold(runDir, why, detail, keyState) {
+  try { writeOnce(join(runDir, 'run', KEYLESS_HOLD), Buffer.from(JSON.stringify({ kind: 'keyless-hold', cause: why, detail, key_state: keyState }) + '\n')); return true; } catch { return false; }
+}
 export function closeOutState(runDir, keyPath, { mirrorDir, run_id, mutate = true } = {}) {
   const runRun = join(runDir, 'run');
   const ks = keyFileState(keyPath);
