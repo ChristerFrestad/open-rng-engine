@@ -56,6 +56,16 @@ const KEY_RE = new RegExp(MARKER_KEY.replace(/[/]/g, '\\/'));
 // templates, escapes decoded) naming keep/releaseChildProof / proofDirs / *ChildProof, and on the backstop marker
 // (globalThis[<symbol>], getMarker()) or its evidence holder (marker.evidence, proofDirs()) a computed member access,
 // Object.* / Reflect.* reflection, for-in, spread or rest/computed destructuring.
+// NAMED LIMIT (L-R13-1; CONTROL-RESULT-13 33f64156; CoS 16:27 ruling: no further detection code, no whack-a-mole). This
+// scan is static and best effort. Three routes to the global object are NOT detected, and the key rule only counts strings
+// that fold without identifiers, so a keep call built through any of them stays green:
+//   (1) globalThis.globalThis (and .global / .self): a property read that returns the global object,
+//   (2) Object.getOwnPropertyDescriptor(globalThis, <symbol>).value: the singular descriptor call is not in the G-reflection list,
+//   (3) Function('return this')(): the global object from a constructed function,
+// combined with a key or name split over same-file const bindings (p + '/entropy-backstop/v1'). At runtime all three
+// resolve to the same marker object. Impact is bounded: keepChildProof only DELAYS deletion of a proof dir; the binding
+// backstops are the exit cleanup (removeAtExit) and tools/ci/post-suite-clean.mjs. Recorded as TKL-8 in
+// verification/a25-8-tk-limitations.md. Does not block T-K.
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 function walk(abs) {
   const out = [];

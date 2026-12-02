@@ -26,3 +26,11 @@ test('TKL-5 row names the intent ordering and the unsigned marker', () => {
   const row = doc.split('\n').find((l) => l.startsWith('| TKL-5 (M-C, M-R5-1) |'));
   for (const w of ['key-destroy-intent', 'intent_ref', 'key-destroyed.unsigned.json', 'chain head', 'UNSIGNED', 'byte-identical in local and mirror', 'signed-not-reverified', 'pending control sign-off', 'BOTH the local and the mirror copy']) assert.ok(row.includes(w), w);
 });
+
+test('L-R13-1 (CoS 16:27): TKL-8 names the three undetected routes as a named limit of the keep-list scan, and the scan header names them too', () => {
+  const row = doc.split('\n').find((l) => l.startsWith('| TKL-8 (L-R13-1) |'));
+  assert.ok(row, 'TKL-8 row');
+  for (const w of ['NAMED LIMIT', 'globalThis.globalThis', 'Object.getOwnPropertyDescriptor(globalThis', "Function('return this')()", 'removeAtExit', 'post-suite-clean']) assert.ok(row.includes(w), w);
+  const head = readFileSync('test/r11-proof-dirs.test.mjs', 'utf8');
+  for (const w of ['NAMED LIMIT (L-R13-1', 'globalThis.globalThis', 'Object.getOwnPropertyDescriptor(globalThis', "Function('return this')()", 'TKL-8']) assert.ok(head.includes(w), `scan header: ${w}`);
+});
