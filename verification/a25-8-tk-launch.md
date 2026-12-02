@@ -57,3 +57,8 @@ watches one `<run>/run/EVENTS*`, so `watchdog` above is the T-K trigger (same `d
 - Supervisor timeouts (frozen, not changed): tick 5 s, helper watch W = 300 s, gap G = 600 s, slack 30 s, M-1 margin 150 s. They assume a part is scheduled
   at least once per 300 s. W = 8 parts share 6 cores (2-7) at SCHED_IDLE / nice 19 (CoS 18:55): the parts are oversubscribed 8:6 against each other, and
   other box work is pinned to cores 0 and 1, outside the T-K cpuset, so it cannot starve a part. A stall > 300 s would be timed out as a void. Not changed.
+
+## R18 (CoS 20:15 CET, ERRATA E-R18-1): pauses and heartbeat
+
+- The worker writes `<RUN>/heartbeat.log` (1 s ticks; a `GAP gap_ms=…` line at once when the guest was frozen > 2.5 s, an `ok ticks=… max_gap_ms=…` line every 60 s; rotated to `heartbeat.log.1` past 1 MiB). Read it with `tail -n 20 <RUN>/heartbeat.log`; it is advisory and never read by the run.
+- A supervisor tick gap > 30 s is a `pause` line in the execution's EVENTS (deadline extended, not a finding). A single pause > 3600 s or (once the run's wall time is >= 10 h) pauses > 10 % of it stop new starts with HOLD-FOR-REVIEW (lift as for any HOLD-FOR-REVIEW, naming the pause seq).

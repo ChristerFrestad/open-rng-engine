@@ -37,6 +37,15 @@ export const TIMING = Object.freeze({ tick_s: 5, watch_w_s: 300, gap_g_s: 600, s
 // session's last MACed wall stamp (hb, session, resume) is newer than the new boot's btime minus this margin
 // (2 hb intervals + SLACK = 150 s): a supervisor that died long before the reboot is not a reboot death. Build note B-20.
 export const M1_MARGIN_S = 2 * 60 + 30;
+// R18 F2 (CoS 20:15 CET; DIAG-R17; ERRATA E-R18-1): a host VM pause freezes the whole guest and CLOCK_MONOTONIC jumps
+// on resume. A pause is detected ONLY from the supervisor's own tick gap (> tick_gap_s between its 5 s ticks), never
+// from a child's silence, so a real helper hang still reaches watch_w_s of running time. On such a gap every in-flight
+// part's silence deadline is extended by the gap and a 'pause' line is written (MACed, chained). Caps: one pause >
+// single_cap_s, or cumulative pauses > cum_frac of the run's wall time once that wall time is >= cum_min_run_wall_s
+// (CoS 20:30 CET amendment: before 10 h only the single cap applies), set HOLD-FOR-REVIEW (never silent). A pause is
+// not a 'finding' (never counts against the start-gate finding budget). Kept OUT of TIMING: TIMING is pinned in the
+// plan and its digest, which this ruling leaves unchanged.
+export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.10, cum_min_run_wall_s: 36000 });
 export const C3_CAP = 4; // e5.4 P2: the 4th clock-gap line in one part sets HOLD-FOR-REVIEW
 const NS = 1000000000n;
 
@@ -153,7 +162,7 @@ export function eventsTail(buf, n) { return Buffer.from(Buffer.from(buf).toStrin
 // ---------------- run state from the log (no outcome-derived field is read: CB6) ----------------
 export function logState(lines) {
   const st = { sessions: [], commits: new Map(), done: new Set(), holds: [], findings: [], hfr: null, c3: new Map(), discards: new Map(), reboots: new Map(),
-    hb: new Map(), spawns: new Map(), commitLines: [], stops: [], consumed: new Set(), acks: new Map(), lifts: [], replayOpen: false, supExit: false, complete: false, gapSeqs: [], binding_halt: false };
+    hb: new Map(), spawns: new Map(), commitLines: [], stops: [], consumed: new Set(), acks: new Map(), lifts: [], replayOpen: false, supExit: false, complete: false, gapSeqs: [], binding_halt: false, pauseMs: 0, firstWallMs: null };
   let cur = null;
   for (const o of lines) {
     switch (o.kind) {
@@ -177,8 +186,10 @@ export function logState(lines) {
       case 'operator-stop-ack': st.acks.set(o.ref, o); break;
       case 'replay-start': st.replayOpen = true; break;
       case 'replay-end': st.replayOpen = false; break;
+      case 'pause': if (typeof o.gap_ms === 'number' && o.gap_ms > 0) st.pauseMs += o.gap_ms; break; // R18 F2 cumulative cap
       default: break;
     }
+    if (st.firstWallMs === null && (o.kind === 'session' || o.kind === 'resume') && typeof o.t_wall_ms === 'number') st.firstWallMs = o.t_wall_ms;
     if (cur) { cur.lastLine = o; if (typeof o.t_wall_ms === 'number') cur.lastWallMs = o.t_wall_ms; if (o.kind === 'session' || o.kind === 'resume' || o.kind === 'hb') cur.oomLast = isCount(o.oom_kill_count) ? o.oom_kill_count : null; }
   }
   return st;
@@ -255,7 +266,8 @@ async function sessionBody(cx) {
   const sup = createSupervisor(plan, cx.runDir, seams, { io: { events: pairIo(evLocal, evMirror) }, mac, plan_digest: plan.plan_digest, start: log.head });
   const jr = readJournal(cx, ls);
   const ctx = { ...cx, tickMs: cx.tickMs, sup, session, ls, jr, emit: sup.emit, hook: sup.hook, live: new Map(), parts: new Map(), held: new Set(), hfr: ls.hfr, haltRun: null,
-    spawnSeq: 0, stopReq: null, metrics: { fsync_ns: [], seg: [], replay: [] }, reviewTicks: 0, c3: new Map(ls.c3), discards: new Map(ls.discards) };
+    spawnSeq: 0, stopReq: null, metrics: { fsync_ns: [], seg: [], replay: [] }, reviewTicks: 0, c3: new Map(ls.c3), discards: new Map(ls.discards),
+    pause: { cum_ms: ls.pauseMs, run_start_wall_ms: ls.firstWallMs ?? seams.wallMs() } };
   const emit = (ev) => sup.emit(ev);
   cx.onCtx?.(ctx);
   const closeAll = () => { try { evLocal.close(); evMirror.close(); } catch { /* closing */ } jr.close?.(); };
@@ -655,7 +667,7 @@ async function schedule(ctx, parts) {
         const m = mono(), w = seams.wallMs();
         const dm = m - lastMono, dw = w - lastWall;
         lastMono = m; lastWall = w;
-        classifyTick(ctx, dm, dw, m);
+        classifyTick(ctx, dm, dw, m, w);
         if (m - lastHb >= BigInt(plan.hb_interval_s) * NS) { writeHb(ctx, m); lastHb = m; }
         processCtl(ctx);
       } catch (e) { tickErr = e; }
@@ -715,7 +727,7 @@ function writeHb(ctx, m) {
 }
 
 // e5.4 P2 (first match wins), P3 (a gap is never a stop), P4, C3, SEC-PAUSE-1/2/4.
-export function classifyTick(ctx, dm, dw, m) {
+export function classifyTick(ctx, dm, dw, m, w = ctx.seams.wallMs()) {
   const { plan } = ctx;
   const G = BigInt(plan.gap_g_s) * NS, SLACK = BigInt(plan.slack_s) * NS, W = BigInt(plan.watch_w_s) * NS;
   const liveKeys = [...ctx.live.keys()];
@@ -728,6 +740,7 @@ export function classifyTick(ctx, dm, dw, m) {
     return { seq: o.seq, capped };
   };
   if (dm < 0n) { holdRun(ctx, 'clock-mono-back', { mono_delta_ns: String(dm) }); killLive(ctx); return 'mono-back'; } // case 1 (C2; M-A8-169)
+  if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) pauseTick(ctx, dm, dw, m, w, dm < G); // R18 F2: before case 2/4
   if (dm >= G) { // case 2: review. Log before act (SEC-PAUSE-4), then re-arm, no timeout evaluation on this tick.
     const g = gapLine('review');
     for (const l of ctx.live.values()) l.lastMono = m; // re-arm (M-A8-166)
@@ -743,6 +756,25 @@ export function classifyTick(ctx, dm, dw, m) {
   }
   evaluateTimeouts(ctx, m, W); // case 4 (fail-closed band C1)
   return 'ordinary';
+}
+// R18 F2: the supervisor's own tick gap. Log before act (SEC-PAUSE-4): the 'pause' line is written, then every live
+// helper's silence deadline moves by the gap (never past now, so the frozen time is discounted, not credited twice).
+// For dm >= G case 2 still runs unchanged after this (review clock-gap, re-arm, HOLD-FOR-REVIEW): extend=false here,
+// and the cap (recorded on the line) is carried by case 2's HOLD-FOR-REVIEW, which this tick always sets.
+export function pauseTick(ctx, dm, dw, m, w, extend) {
+  const gapMs = Number(dm / 1000000n);
+  const ps = ctx.pause ?? (ctx.pause = { cum_ms: 0, run_start_wall_ms: null });
+  if (ps.run_start_wall_ms === null) ps.run_start_wall_ms = w - dw;
+  const cum = ps.cum_ms + gapMs, runWall = Math.max(0, w - ps.run_start_wall_ms);
+  const cap = gapMs > PAUSE_RULE.single_cap_s * 1000 ? 'single'
+    : runWall >= PAUSE_RULE.cum_min_run_wall_s * 1000 && cum > PAUSE_RULE.cum_frac * runWall ? 'cumulative' : null; // CoS 20:30: 10 h floor
+  const parts = [...ctx.live.keys()];
+  const o = ctx.emit({ kind: 'pause', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs,
+    start_wall_ms: w - dw, end_wall_ms: w, wall_gap_ms: dw, t_wall_ms: w, parts, extended: extend ? parts : [], cum_pause_ms: cum, run_wall_ms: runWall, cap });
+  ps.cum_ms = cum;
+  if (extend) for (const l of ctx.live.values()) { const t = l.lastMono + dm; l.lastMono = t < m ? t : m; }
+  if (cap && extend) setHfr(ctx, [o.seq]);
+  return o;
 }
 function setHfr(ctx, seqs) {
   const all = [...(ctx.hfr?.seqs ?? []), ...seqs];

@@ -17,7 +17,7 @@
 //            node_modules into it as a REAL directory. start and run/resume refuse outside such a clone, before any key draw.
 //   watchdog the keyless boot trigger for T-K (decide() of a25-8-resume-watchdog.mjs, on the active execution + root lock);
 //            needs NO preload: it only decides and spawns the worker, whose command line carries the preload.
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync, statSync, appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -133,8 +133,32 @@ export function checkPh0(root = ROOT, { tmpBase, run } = {}) {
 // ---- on-disk state ---------------------------------------------------------------------------------------------------
 const P = (root) => ({
   plan: join(root, 'tk-plan.json'), record: join(root, 'launch-record.json'), state: join(root, 'tk-state.json'), lock: join(root, 'TK-LOCK'),
-  sessions: join(root, 'sessions.jsonl'), result: join(root, 'tk-result.json'), log: join(root, 'launcher.log'), ex: (ord) => join(root, 'ex', String(ord).padStart(4, '0')),
+  sessions: join(root, 'sessions.jsonl'), result: join(root, 'tk-result.json'), log: join(root, 'launcher.log'), heartbeat: join(root, 'heartbeat.log'), ex: (ord) => join(root, 'ex', String(ord).padStart(4, '0')),
 });
+// R18 F3 (CoS 20:15 CET; DIAG-R17): the worker-owned 1 s heartbeat in the run-dir. Each 1 s tick compares the
+// monotonic gap; a gap > gapMs (the guest was frozen) is logged at once as GAP, and an 'ok' line every okEveryMs carries
+// the ticks and the largest gap since the last line. Rotated: past maxBytes the file becomes heartbeat.log.1 (one old
+// copy kept). Cheap: one timer, no child, ~1.5 KB/hour when healthy. Advisory evidence only (never read by the run).
+export const HB_RULE = Object.freeze({ intervalMs: 1000, gapMs: 2500, okEveryMs: 60_000, maxBytes: 1 << 20 });
+export function startHeartbeat(file, { intervalMs = HB_RULE.intervalMs, gapMs = HB_RULE.gapMs, okEveryMs = HB_RULE.okEveryMs, maxBytes = HB_RULE.maxBytes,
+  mono = () => Number(process.hrtime.bigint() / 1000000n), wall = () => new Date().toISOString() } = {}) {
+  let last = mono(), lastOk = last, ticks = 0, maxGap = 0;
+  const line = (s) => {
+    try {
+      let size = 0; try { size = statSync(file).size; } catch { /* new file */ }
+      if (size > maxBytes) renameSync(file, `${file}.1`);
+      appendFileSync(file, `${wall()} pid=${process.pid} ${s}\n`, { mode: 0o600 });
+    } catch { /* advisory: a heartbeat write error never stops the run */ }
+  };
+  line(`start interval_ms=${intervalMs} gap_ms=${gapMs}`);
+  const iv = setInterval(() => {
+    const now = mono(); const gap = now - last; last = now; ticks += 1; if (gap > maxGap) maxGap = gap;
+    if (gap > gapMs) line(`GAP gap_ms=${gap}`);
+    if (now - lastOk >= okEveryMs) { line(`ok ticks=${ticks} max_gap_ms=${maxGap}`); lastOk = now; ticks = 0; maxGap = 0; }
+  }, intervalMs);
+  iv.unref?.();
+  return { stop: () => { clearInterval(iv); line('stop'); }, tick: () => iv };
+}
 function writeOnce(path, text) { const fd = openSync(path, 'wx', 0o600); try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); } }
 function writeAtomic(path, text) { const tmp = `${path}.tmp`; writeFileSync(tmp, text, { mode: 0o600 }); const fd = openSync(tmp, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } renameSync(tmp, path); }
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
@@ -244,6 +268,7 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {} }
   const boot = (deps.bootId ?? bootId)();
   const lk = acquireRunLock(p.lock, boot);
   if (!lk.ok) fail(`refused: another launcher is alive (${lk.why})`);
+  const hb = (deps.startHeartbeat ?? startHeartbeat)(p.heartbeat); // R18 F3: worker-owned, in the run-dir
   const setState = (o) => writeAtomic(p.state, JSON.stringify({ ...o, boot_id: boot, pid: process.pid, updated_ms: Date.now() }));
   try {
     const sess = JSON.stringify({ pid: process.pid, boot_id: boot, start_iso: new Date().toISOString(), start_cet: cet(), head: git.head, force_not_ready_env: 'unset', cpus_allowed: /Cpus_allowed_list:\s*(\S+)/.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? null });
@@ -257,7 +282,7 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {} }
     writeAtomic(p.result, canonicalJson(out));
     setState({ status: r.status === 'COUNT-DONE' ? 'done' : 'hold', why: r.why ?? null });
     return out;
-  } finally { lk.unlock?.(); }
+  } finally { hb.stop(); lk.unlock?.(); }
 }
 
 // F-R15-2: the watchdog-spawned worker gets cwd = the clone root and stdout/stderr appended to <run-dir>/launcher.log (a refusal or crash is never silent).

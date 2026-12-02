@@ -149,6 +149,30 @@ test('resume from on-disk state never redraws: a HOLD in execution 2 stops the r
   assert.equal(readFileSync(join(x.runDir, 'sessions.jsonl'), 'utf8').trim().split('\n').length, 2); assert.equal(existsSync(join(x.runDir, 'TK-LOCK')), false, 'lock released');
 });
 
+// R18 F3 (CoS 20:15 CET): the worker writes its own heartbeat in the run-dir (start/stop around every worker session).
+test('R18 F3: the worker owns <run-dir>/heartbeat.log (start ... stop for each session, also on a HOLD)', async () => {
+  const x = await launched('hb'); const cli = fakeCli({ failOrd: [1] });
+  await assert.rejects(W(x, { startOrResume: cli.fn, runTk: fakeTk(2, []) }), /HOLD/);
+  const t = readFileSync(join(x.runDir, 'heartbeat.log'), 'utf8').trim().split('\n');
+  assert.match(t[0], /^\d{4}-\d\d-\d\dT\S+Z pid=\d+ start interval_ms=1000 gap_ms=2500$/); assert.match(t.at(-1), / stop$/);
+  assert.deepEqual({ ...L.HB_RULE }, { intervalMs: 1000, gapMs: 2500, okEveryMs: 60000, maxBytes: 1048576 });
+});
+
+test('R18 F3: startHeartbeat logs a GAP at once on a monotonic jump, an ok line per okEvery, and rotates past maxBytes (one old copy)', async () => {
+  const d = mkdtempSync(join(SCR, 'hb-')); const f = join(d, 'heartbeat.log');
+  let t = 0; const hb = L.startHeartbeat(f, { intervalMs: 10, okEveryMs: 1000, maxBytes: 400, mono: () => t, wall: () => 'W' });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  t += 10; await wait(40); t += 5000; await wait(40); t += 1000; await wait(40);
+  const early = readFileSync(f, 'utf8');
+  assert.match(early, /^W pid=\d+ GAP gap_ms=5000$/m, early); assert.match(early, /^W pid=\d+ ok ticks=\d+ max_gap_ms=5000$/m, early);
+  for (let i = 0; i < 12; i++) { t += 3000; await wait(25); }
+  hb.stop();
+  const all = (existsSync(`${f}.1`) ? readFileSync(`${f}.1`, 'utf8') : '') + readFileSync(f, 'utf8');
+  assert.match(all, /^W pid=\d+ GAP gap_ms=3000$/m); assert.match(all, / stop$/m);
+  assert.ok(existsSync(`${f}.1`), 'rotated'); assert.ok(!existsSync(`${f}.2`), 'one old copy only');
+  assert.ok(readFileSync(f).length <= 400 + 200);
+});
+
 test('a key file without a run config (a crash inside the first start) is a HOLD: no second key is drawn', async () => {
   const x = await launched('orphan'); const dir = join(x.runDir, 'ex', '0000'); mkdirSync(join(dir, 'keys'), { recursive: true }); writeFileSync(join(dir, 'keys', 'k.key'), 'x');
   const cli = fakeCli();
