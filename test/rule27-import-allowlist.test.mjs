@@ -455,11 +455,7 @@ test('L-R10-2: a sleeper killed by its limit before it proves fails with the exp
     () => runChecked('sleeper', ['--require', PRE_PROOF, '-e', 'setTimeout(() => {}, 30000)'], { timeoutMs: 300, env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }),
     (e) => e instanceof assert.AssertionError && /^TIMEOUT: sleeper child killed after 300 ms \(signal SIGKILL\)/.test(e.message),
   );
-  assert.throws(
-    () => runChecked('self-kill', ['--require', PRE_PROOF, '-e', '0'], { timeoutMs: 60_000, env: { ...process.env, PRE_PROOF_MODE: 'kill' } }),
-    (e) => e instanceof assert.AssertionError && /^CHILD-FAILED: self-kill child killed by signal SIGKILL/.test(e.message),
-  );
-  assert.equal(process.exitCode, ec, 'a killed, unproven child raises no proof alarm');
+  assert.equal(process.exitCode, ec, 'a child stopped by the parent limit before it proves raises no proof alarm (L-R11-1: a note only)');
 });
 test('L-R10-2: a child that exits 0 before it proves is still the fail-closed proof failure (in its own process)', () => {
   const lib = new URL('./run-checked-lib.mjs', import.meta.url).href;
@@ -472,6 +468,38 @@ catch (e) { console.log('THREW ' + e.message); }`;
   assert.equal(r.status, 1, 'the proof failure sets the exit code');
 });
 
+// L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): only the parent's own limit (ETIMEDOUT / ENOBUFS) exempts an unproven
+// sync child, and it still records a proof-failure note. A child that SIGNALS ITSELF before it proves (here: writes
+// stdout, then SIGTERMs itself) is the fail-closed proof failure: the hook throws and the parent's exit code is 1. 88a23a6
+// exempted every signal (the stdout came back, no proofFailures entry, exit 0). Runs in a preloaded nested parent.
+const BS_URL = new URL('../tools/ci/entropy-backstop.mjs', import.meta.url).href;
+const preloadEnv = (extra = {}) => { const env = { ...process.env, ...extra }; if (!/entropy-backstop/.test(env.NODE_OPTIONS ?? '')) env.NODE_OPTIONS = `--import ${BS_URL} ${env.NODE_OPTIONS ?? ''}`.trim(); return env; };
+test('L-R11-1: a sync child that SIGTERMs itself before it proves is the proof failure, not exempt (self-signal)', () => {
+  const inner = `import { spawnSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
+let out = 'NO-THROW';
+try { const r = spawnSync(process.execPath, ['--require', ${JSON.stringify(PRE_PROOF)}, '-e', '0'], { encoding: 'utf8', env: { ...process.env, PRE_PROOF_MODE: 'term' } }); out += ' ' + r.signal + ' ' + JSON.stringify(r.stdout); }
+catch (e) { out = 'THREW ' + e.message; }
+console.log(out); console.log('failures=' + B.proofFailures.length + ' notes=' + (B.proofNotes ? B.proofNotes.length : 'none'));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.match(r.stdout, /^THREW entropy-backstop: node child did not prove the backstop is loaded \(spawnSync\)$/m, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /^failures=1 notes=0$/m, r.stdout);
+  assert.equal(r.status, 1, 'the self-signalled unproven child sets the exit code');
+});
+test('L-R11-1: a child stopped by the parent limit (ETIMEDOUT, ENOBUFS) before it proves is exempt but records a proof-failure note', () => {
+  const inner = `import { spawnSync, execFileSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
+const pre = ${JSON.stringify(PRE_PROOF)}; const res = [];
+const t = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push(t.error && t.error.code);
+const f = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { maxBuffer: 1024, env: { ...process.env, PRE_PROOF_MODE: 'flood' } }); res.push(f.error && f.error.code);
+try { execFileSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', stdio: 'pipe', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push('NO-THROW'); } catch (e) { res.push(e.code); }
+console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes ? B.proofNotes.length : null, code: process.exitCode ?? 0 }));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.deepEqual(JSON.parse(r.stdout), { res: ['ETIMEDOUT', 'ENOBUFS', 'ETIMEDOUT'], failures: 0, notes: 3, code: 0 }, r.stderr);
+  assert.equal((r.stderr.match(/^entropy-backstop: proof-failure note: node child did not prove the backstop is loaded \((spawnSync|execFileSync) .*\); exempt: stopped by the parent's own limit \((ETIMEDOUT|ENOBUFS)\)$/gm) ?? []).length, 3, r.stderr);
+  assert.equal(r.status, 0, 'the exempted children do not fail the parent');
+});
+
 // R11 proof dirs (r11-postclean-1 e5d45df4; CoS 10:53 option 2): the parent backstop removes each sync node child's
 // ebs-proof dir in a finally path, whatever way the child ended. A nested preloaded parent, in its own dedicated TMPDIR,
 // runs a child SIGKILLed before it proves, a child SIGKILLed after it proves, a child killed by its limit and a normal
@@ -481,17 +509,17 @@ test('R11: SIGKILLed / timed-out / normal sync children leave no ebs-proof dir, 
   try {
     const inner = `const { spawnSync } = require('node:child_process');
 const n = process.execPath, pre = ${JSON.stringify(PRE_PROOF)};
-const a = spawnSync(n, ['--require', pre, '-e', '0'], { env: { ...process.env, PRE_PROOF_MODE: 'kill' } });
+let a = 'NO-THROW'; try { spawnSync(n, ['--require', pre, '-e', '0'], { env: { ...process.env, PRE_PROOF_MODE: 'kill' } }); } catch { a = 'THREW'; } // L-R11-1: not exempt
 const b = spawnSync(n, ['-e', 'process.kill(process.pid, "SIGKILL")']);
 const c = spawnSync(n, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } });
 const e = spawnSync(n, ['-e', '0']);
-console.log(JSON.stringify([a.signal, b.signal, c.signal, c.error && c.error.code, e.status]));
+console.log(JSON.stringify([a, b.signal, c.signal, c.error && c.error.code, e.status]));
 process.kill(process.pid, 'SIGKILL');`;
     const env = { ...process.env, TMPDIR: d };
     if (!/entropy-backstop/.test(env.NODE_OPTIONS ?? '')) env.NODE_OPTIONS = `--import ${new URL('../tools/ci/entropy-backstop.mjs', import.meta.url).href} ${env.NODE_OPTIONS ?? ''}`.trim();
     const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env });
     assert.equal(r.signal, 'SIGKILL', `${r.stdout}\n${r.stderr}`);
-    assert.equal(r.stdout.trim(), JSON.stringify(['SIGKILL', 'SIGKILL', 'SIGKILL', 'ETIMEDOUT', 0]), r.stderr);
+    assert.equal(r.stdout.trim(), JSON.stringify(['THREW', 'SIGKILL', 'SIGKILL', 'ETIMEDOUT', 0]), r.stderr);
     assert.deepEqual(readdirSync(d).filter((x) => x.startsWith('ebs-proof-')), [], 'no ebs-proof dir may be left in the dedicated TMPDIR');
   } finally {
     rmSync(d, { recursive: true, force: true });

@@ -1318,10 +1318,23 @@ function installBindingGuard() {
   }
 }
 
-// L-R10-2: a spawnSync result or an execFileSync/execSync error for a child stopped by its limit or by a signal.
-function childKilled(x) {
-  if (!x || typeof x !== 'object') return false;
-  return x.code === 'ETIMEDOUT' || x.error?.code === 'ETIMEDOUT' || (typeof x.signal === 'string' && x.signal.length > 0);
+// L-R10-2, narrowed by L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): only the PARENT's own limit exempts an unproven
+// sync child: the spawnSync result's r.error, or the execFileSync/execSync error, with code ETIMEDOUT (timeout) or ENOBUFS
+// (maxBuffer). A child stopped by any other signal (e.g. one it sent itself) is NOT exempt: it is the proof failure.
+const PARENT_LIMIT_CODES = new Set(['ETIMEDOUT', 'ENOBUFS']);
+function parentLimit(x) {
+  if (!x || typeof x !== 'object') return null;
+  if (PARENT_LIMIT_CODES.has(x.code)) return x.code;
+  if (PARENT_LIMIT_CODES.has(x.error?.code)) return x.error.code;
+  return null;
+}
+// L-R11-1: every exempted child that is unproven still records a proof-failure note (stderr + this list). The note does
+// not fail the parent's teardown (that is what the exemption is for: FLAKE-MA17-1); proofFailures does.
+export const proofNotes = [];
+function noteExempt(label, code) {
+  const msg = `entropy-backstop: proof-failure note: node child did not prove the backstop is loaded (${label}); exempt: stopped by the parent's own limit (${code})`;
+  console.error(msg);
+  proofNotes.push(msg);
 }
 
 function installChildProcessHook() {
@@ -1339,11 +1352,12 @@ function installChildProcessHook() {
         try {
           let r, err = null;
           try { r = orig.apply(this, mapped); } catch (e) { err = e; }
-          // L-R10-2 / FLAKE-MA17-1 (CoS 10:15): a child KILLED (timeout or any signal) before its preload wrote the proof
-          // never ran user code to completion; report that kill first (the caller's own result: r.error ETIMEDOUT /
-          // r.signal, or execFileSync's thrown error), not as a proof failure. Still fail loud: status is null, nothing
-          // succeeded. A child that EXITED without the proof is still the fail-closed proof failure below.
-          if (!existsSync(proof) && (childKilled(err) || childKilled(r))) { if (err) throw err; return r; }
+          // L-R10-2 / FLAKE-MA17-1 (CoS 10:15), narrowed by L-R11-1 (CoS 12:37): a child stopped by the PARENT's own limit
+          // (ETIMEDOUT / ENOBUFS) before its preload wrote the proof is reported as that limit (the caller's own result
+          // or thrown error), with a proof-failure note. Any other unproven child (exit, self-signal, foreign signal) is
+          // the fail-closed proof failure below.
+          const lim = existsSync(proof) ? null : (parentLimit(err) ?? parentLimit(r));
+          if (lim) { noteExempt(`${name} ${String(args[0]).slice(0, 80)}`, lim); if (err) throw err; return r; }
           if (!checkProof(proof, `${name} ${String(args[0]).slice(0, 80)}`)) throw new NativeError(`entropy-backstop: node child did not prove the backstop is loaded (${name})`);
           if (err) throw err;
           return r;
