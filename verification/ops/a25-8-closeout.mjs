@@ -45,7 +45,7 @@ const parseLine = (l) => {
 // seq = its index from 0 and this run_id, and a known kind. Returns { events, unverified, diverged }: unverified are the
 // parsable lines outside the view (either copy); diverged = two copies differ before the tail (readLog would throw).
 export function keylessView(runRun, mirrorDir, run_id) {
-  const events = []; const unverified = []; const recorded = []; const tails = []; let diverged = false; let stop = false;
+  const events = []; const unverified = []; const recorded = []; const tails = []; const unparsable = []; let diverged = false; let stop = false;
   for (let s = 1; existsSync(join(runRun, `EVENTS.s${s}`)); s++) {
     const rd = (p) => { if (!existsSync(p)) return { ls: [], torn: 0 }; const t = readFileSync(p, 'utf8'); const ls = t.split('\n'); const last = ls.pop(); return { ls, torn: last ? 1 : 0 }; };
     const A = rd(join(runRun, `EVENTS.s${s}`)); const B = mirrorDir ? rd(join(mirrorDir, `EVENTS.s${s}`)) : { ls: [], torn: 0 };
@@ -62,7 +62,10 @@ export function keylessView(runRun, mirrorDir, run_id) {
     }
     const rest = [...a.slice(n).map((l) => ({ l, side: 'local' })), ...b.slice(n).map((l) => ({ l, side: 'mirror' }))].map((r) => ({ ...r, x: parseLine(r.l) }));
     // what readLog counts as dropped for this session (lines in one copy only, plus torn segments)
-    tails.push({ s, inView: !stop, count: rest.length + A.torn + B.torn, lines: rest.filter((r) => r.x).map((r) => ({ ...r.x, s, side: r.side })) });
+    // L-R7-1: a COMPLETE line outside the view that does not parse (JSON, 64-hex tag) is kept as unparsable (a crash only
+    // leaves a torn segment without its newline, counted in torn); the close-out HOLDs on it when the key is not intact.
+    tails.push({ s, inView: !stop, count: rest.length + A.torn + B.torn, lines: rest.filter((r) => r.x).map((r) => ({ ...r.x, s, side: r.side })),
+      junk: rest.filter((r) => !r.x).map((r) => ({ s, side: r.side, sha256: sha(Buffer.from(r.l, 'utf8')) })) });
   }
   // L-R6-1 (CONTROL-RESULT-6): a session tail is RECORDED as dropped when a later session in the view emitted
   // events-tail-dropped with count = all tails of the sessions before it (readLog's count is cumulative). Such lines
@@ -73,8 +76,8 @@ export function keylessView(runRun, mirrorDir, run_id) {
     const before = tails.filter((t) => t.s < ev.s); const cum = before.reduce((a, t) => a + t.count, 0);
     if (cum > 0 && ev.o.count === cum && before.every((t) => t.inView)) for (const t of before) isRec.add(t.s);
   }
-  for (const t of tails) for (const x of t.lines) (isRec.has(t.s) ? recorded : unverified).push(x);
-  return { events, unverified, recorded, diverged };
+  for (const t of tails) { for (const x of t.lines) (isRec.has(t.s) ? recorded : unverified).push(x); if (!isRec.has(t.s)) unparsable.push(...t.junk); }
+  return { events, unverified, recorded, unparsable, diverged };
 }
 // Key file state, keyless: intact = 0400 regular 32 B, not all zero; zeroed = 32 B all zero (step 3 overwrite done);
 // absent; unexpected = anything else (symlink, other size, nlink > 1). The bytes read for the zero test are wiped.
@@ -185,12 +188,20 @@ export function closeOutState(runDir, keyPath, { mirrorDir, run_id, mutate = tru
   if (view.diverged) return hold('events-diverged', { detail: 'local and mirror EVENTS differ before the tail' });
   let stray = view.unverified.filter((x) => CLOSE_KINDS.has(x.o.kind));
   // L-R6-1 (b): a crash between the local and the mirror append of key-destroyed (key already unlinked). When the only
-  // stray close-out line is one LOCAL-only key-destroyed (the append order is local, then mirror) with the next seq, in the last session, after an in-view intent that is
-  // the head (only finalize-redo lines after it), and the key is absent, it is ignored: the close-out falls back to the unsigned-marker form (pending
-  // control sign-off), exactly what the intent alone gives keylessly. It adds nothing an attacker could not get anyway.
+  // stray close-out line is one LOCAL-only key-destroyed (the append order is local, then mirror) with the next seq, in
+  // the last session, after an in-view intent that is the head (only finalize-redo lines after it), and the key is
+  // absent, it is ignored (never acted on, content not trusted): the close-out falls back to the unsigned-marker form
+  // (pending control sign-off), exactly what the intent alone gives keylessly.
+  // L-R7-1 (CoS 03:07): the stray must also carry this run_id (a 64-hex tag is required by parseLine), intent_ref = the
+  // head intent's {seq, tag} and its key_commit, and no later session file may exist in EITHER copy; else HOLD below.
   const lastS = view.events.at(-1)?.s;
-  if (stray.length === 1 && ks.state === 'absent' && stray[0].o.kind === 'key-destroyed' && stray[0].side === 'local' && intentIsHead(events)
-    && stray[0].o.seq === events.length && stray[0].s === lastS && !existsSync(join(runRun, `EVENTS.s${lastS + 1}`))) stray = [];
+  const headIntent = events.filter((x) => x.o.kind === 'key-destroy-intent').at(-1) ?? null;
+  const kdStray = stray.length === 1 ? stray[0] : null;
+  if (kdStray && ks.state === 'absent' && kdStray.o.kind === 'key-destroyed' && kdStray.side === 'local' && intentIsHead(events) && headIntent
+    && kdStray.o.run_id === run_id && kdStray.o.seq === events.length && kdStray.s === lastS
+    && kdStray.o.intent_ref && kdStray.o.intent_ref.seq === headIntent.o.seq && kdStray.o.intent_ref.tag === headIntent.tag && kdStray.o.key_commit === headIntent.o.key_commit
+    && !existsSync(join(runRun, `EVENTS.s${lastS + 1}`)) && !existsSync(join(mirrorDir, `EVENTS.s${lastS + 1}`))) stray = [];
+  if (view.unparsable.length && ks.state !== 'intact') return hold('close-out-unverified', { detail: `${view.unparsable.length} complete line(s) outside the byte-identical local+mirror chain do not parse (JSON / 64-hex tag)` });
   // With the key intact the session (MAC, G-N1) decides; a stray line is then a dropped tail or caught by the MAC.
   // Without it, a close-out line outside the view is never acted on (a crash between the local and the mirror append
   // of a close-out line also lands here: named, operator review).
