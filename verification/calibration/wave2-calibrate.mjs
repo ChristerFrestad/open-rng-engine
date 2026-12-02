@@ -15,7 +15,7 @@
 //   --cap-core-h N    core-hour cap enforced by the meter; default 10, hard maximum 60.
 // L-R5-6 (CONTROL-RESULT-5): the release binds the run shape: "cap-core-h: N", "reps: R" and "entries: i,j,..." (or
 // "entries: all"), each exactly once and each equal to the effective argv (defaults included); --reps/--entries are
-// strict (positive integer; distinct indices 0..25) and may be given once.
+// strict (positive integer; distinct indices 0..25 in canonical decimal, no leading zero: obs-2 of CONTROL-RESULT-6) and may be given once.
 // Resumable per entry (<run-dir>/entry-NN.json, atomic, with digests). Default run dir under /workspace/rng-backup.
 // Usage: nice -n 19 ionice -c3 node verification/calibration/wave2-calibrate.mjs --after-control F [--entries i,j] [--reps R] [--run-dir D] [--out F]
 //        [--mcal-file F] [--cap-core-h N]
@@ -48,7 +48,7 @@ export function parseRun(argv) {
   const R = r === undefined ? A6.R : Number(r);
   let idx = ENTRIES.map((_, i) => i);
   if (e !== undefined) {
-    if (e === null || !/^\d{1,2}(,\d{1,2})*$/.test(e)) throw new Error(`--entries ${e}: must be i,j,... (entry indices)`);
+    if (e === null || !/^(0|[1-9]\d?)(,(0|[1-9]\d?))*$/.test(e)) throw new Error(`--entries ${e}: must be i,j,... (entry indices, canonical decimal: no leading zero)`);
     idx = e.split(',').map(Number);
     for (const i of idx) if (i >= ENTRIES.length) throw new Error(`--entries: ${i} is not an entry index (0..${ENTRIES.length - 1})`);
     if (new Set(idx).size !== idx.length) throw new Error('--entries: an index is named more than once');

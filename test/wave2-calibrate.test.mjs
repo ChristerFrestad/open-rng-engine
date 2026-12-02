@@ -187,3 +187,12 @@ test('L-R5-6: release lines cap-core-h / reps / entries are required once and mu
   const src = readFileSync('verification/calibration/wave2-calibrate.mjs', 'utf8');
   assert.match(src, /const \{ R, idx \} = parseRun\(process\.argv\)/); assert.doesNotMatch(src, /arg\('--reps'|arg\('--entries'/);
 });
+
+test('obs-2 (CONTROL-RESULT-6): --entries 02 is refused (canonical decimal only); the guard refuses before any work', async () => {
+  const W = await import('../verification/calibration/wave2-calibrate.mjs');
+  for (const bad of ['02', '2,03', '00']) assert.throws(() => W.parseRun(['--entries', bad]), /no leading zero/, bad);
+  const D = currentDigests(); const H = repoHead();
+  const rel = ['VERDICT: PASS', `commit: ${H.slice(0, 7)}`, ...Object.entries(D).map(([k, v]) => `${k}: ${v}`), 'cap-core-h: 10', 'reps: 1000', 'entries: 2'].join('\n') + '\n';
+  assert.equal(guard(['node', 'x', '--after-control', 'F', '--entries', '2'], { exists: () => true, read: () => rel, priority: 19 }), null);
+  assert.match(guard(['node', 'x', '--after-control', 'F', '--entries', '02'], { exists: () => true, read: () => rel, priority: 19 }), /refused: --entries 02/);
+});
