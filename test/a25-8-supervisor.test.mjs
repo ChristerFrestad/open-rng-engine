@@ -21,7 +21,7 @@ process.on('exit', () => { try { rmSync(SCR, { recursive: true, force: true }); 
 function drive(cfg) {
   const f = join(cfg.runDir, '..', `cfg-${Math.random().toString(36).slice(2)}.json`);
   writeFileSync(f, JSON.stringify(cfg));
-  const r = spawnSync(process.execPath, ['--import', BACKSTOP, DRIVER, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync(process.execPath, ['--import', BACKSTOP, DRIVER, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 900_000 });
   let out = null; try { out = JSON.parse(r.stdout); } catch { /* killed */ }
   return { out, signal: r.signal, status: r.status, stderr: r.stderr };
 }

@@ -38,7 +38,7 @@ process.stdout.write('draw ' + k.length + '\\n');
 const { randomBytes } = await import('node:crypto');
 try { randomBytes(4); process.stdout.write('direct allowed\\n'); } catch { process.stdout.write('direct refused\\n'); }
 `);
-  const r = spawnSync(process.execPath, ['--import', BACKSTOP, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 60000 });
+  const r = spawnSync(process.execPath, ['--import', BACKSTOP, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 900_000 });
   assert.match(r.stdout, /draw 32/, r.stderr); assert.match(r.stdout, /direct refused/); assert.doesNotMatch(r.stdout, /direct allowed/);
   const src = readFileSync(join(E.ROOT, 'verification/harness/a25-8-key.mjs'), 'utf8');
   for (const bad of ['randomBytes(', 'randomFillSync(', 'getRandomValues(', "from 'node:crypto'"]) assert.ok(!src.includes(bad), bad);

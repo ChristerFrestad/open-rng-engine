@@ -56,7 +56,7 @@ test('L-R3-1 + L-R4-3 calibration guard: exact verdict line, commit = HEAD, all 
   assert.match(g(body('VERDICT: PASS'), { head: () => null }), /not the repo HEAD/);
   // the round-3 control result (PASS-WITH-FINDINGS with a Medium) must not unlock it
   assert.match(g('# CONTROL-RESULT-3\n\n## Verdict: PASS-WITH-FINDINGS, with 1 Medium (M-C), so NO PASS file\n'), /first line/);
-  const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs'], { encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs'], { encoding: 'utf8', timeout: 900_000 });
   assert.equal(r.status, 2); assert.match(r.stderr, /refused: --after-control/);
 });
 test('calibration source: values in range, weightedPick index by cumulative weights; a tiny replicate is well formed', () => {
@@ -146,7 +146,7 @@ test('CoS 00:33 (6): --cap-core-h is enforced by the meter; default 10, hard max
   // end to end: the CLI with a valid release but a cap above 60 exits 2 without work
   const tmp = fs.mkdtempSync(join((await import('node:os')).tmpdir(), 'rng-w2cli-')); try {
     const f = join(tmp, 'rel.txt'); fs.writeFileSync(f, rel);
-    const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs', '--after-control', f, '--cap-core-h', '61', '--run-dir', join(tmp, 'rd')], { encoding: 'utf8', timeout: 30000 });
+    const r = spawnSync(process.execPath, ['verification/calibration/wave2-calibrate.mjs', '--after-control', f, '--cap-core-h', '61', '--run-dir', join(tmp, 'rd')], { encoding: 'utf8', timeout: 900_000 });
     assert.equal(r.status, 2, r.stderr); assert.match(r.stderr, /cap-core-h 61/); assert.equal(fs.existsSync(join(tmp, 'rd')), false, 'no run dir: refused before any work');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

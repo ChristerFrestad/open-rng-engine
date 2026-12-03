@@ -30,3 +30,55 @@
   - (5) O-R17-3: pause/review intervals carry their session and only meet hb deltas and samples of that session. O-R17-4: witness liveness: a witness older than 10 s (dead_ms) on a normal heartbeat tick = `ALERT witness-dead` (latched; `witness-recovered`), pause-summary `witness_dead`, watchdog `witness=DEAD` + exit 2; the ring read is a retry-on-change snapshot. O-R17-5: the 600-3600 s auto-extension band also requires |wall - mono| <= 5 s (`band_wall_tol_ms`), else review. O-R17-6: the vm-fork count stays a logged indicator only (kernel-ring lines, not an event counter).
   - (6) CoS ruling R17-D (2026-12-03 01:30 CET): alt-A with witness intervals adopted; alt-C dropped. In T-K plans the supervisor writes a final `hb` line (`final: true`, the part only, still live, t_mono_ns = the segment's t1) after each committed segment's tk-sample, so the running time after the last periodic hb is counted in H (it was lost: up to hb_interval_s per segment, which made pause-stretched executions look short against the ideal 784 baseline). No 'hb' hook on it (injection offsets unchanged); the periodic hb cadence is unchanged. The R17-C 1 % bound compares H under pauses with the same-seed lambda-0 H, both with this final heartbeat.
   - (7) CoS ruling R18-A (2026-12-03 02:55 CET; control round 18). Finding 1: every tk-sample segment line carries `witness_gaps` (the witness-ring gaps > 2.5 s inside its [t0, t1], pause line or not; null without a witness); samplesFromEvents subtracts the union (`unionIv`, per session) of the pause lines' witness intervals and all segments' witness_gaps, clipped to the execution, from the pair wall. Finding 2: in T-K plans a one-part `hb` with `start: true` is written when each part-segment's helper becomes live (its spawn line), so the running time before the first periodic hb is counted (no 'hb' hook; cadence unchanged). Finding 3: the vm-fork indicator records `last_seq` (the /dev/kmsg sequence number of the last fork line); the watchdog prints `last_seq=… delta_since_session_start=…` against the last sessions.jsonl entry; an indicator only. In the 600-3600 s band, a wall EXCESS over mono beyond 5 s is tolerated (auto-extended, `fork_tolerated {fork_seq, prev_fork_seq}` on the pause line) only when the kmsg fork seq rose since the session start / the last band check; a wall shortfall or no new fork line still reviews. Plan sha, digest, W_PARTS=8, DF table unchanged.
+- E-R22-A (CoS ruling R22-A, 2026-12-03 03:55 CET; r22 on 8ccde94 is HOLD, not rerun). Cause: the outer 120 s spawnSync timeout in test/run-checked-pause.test.mjs was a wall-clock limit, not pause-aware, and a 150.6 s VM pause hit it. Fix (test-only, one commit): every test was audited (tool: a25-8-build-notes/r23-audit/audit.py; scan of test/ incl. fixtures for `timeout:` options, `timeoutMs`, Date.now()/hrtime deadlines, setTimeout-kill and wait loops; 71 hits, all < 900 s before). No assertion was loosened: only outer safety-net values changed, and the two wait-bound assertions keep their bounds but are measured in running time.
+  - (1) Outer child-process timeouts raised to 900 s safety nets (44 sites; value only, no other change):
+    - test/a25-8-inject.test.mjs:24 (120000 ms -> 900000)
+    - test/a25-8-key.test.mjs:41 (60000 ms -> 900000)
+    - test/a25-8-oom.test.mjs:45 (120000 ms -> 900000)
+    - test/a25-8-prekey.test.mjs:23 (120000 ms -> 900000)
+    - test/a25-8-r5-attacks.test.mjs:26 (120000 ms -> 900000)
+    - test/a25-8-r6-attacks.test.mjs:27 (120000 ms -> 900000)
+    - test/a25-8-r7-attacks.test.mjs:26 (120000 ms -> 900000)
+    - test/a25-8-supervisor.test.mjs:24 (120000 ms -> 900000)
+    - test/a25-8-tkl5.test.mjs:26 (120000 ms -> 900000)
+    - test/a25-lockdown.test.mjs:69 (30000 ms -> 900000)
+    - test/a25-lockdown.test.mjs:189 (30000 ms -> 900000)
+    - test/a25-lockdown.test.mjs:315 (30000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:94 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:109 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:119 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:137 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:160 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:236 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:271 (20000 ms -> 900000)
+    - test/entropy-backstop.test.mjs:291 (20000 ms -> 900000)
+    - test/post-suite-clean.test.mjs:24 (60000 ms -> 900000)
+    - test/post-suite-clean.test.mjs:60 (60000 ms -> 900000)
+    - test/post-suite-clean.test.mjs:63 (60000 ms -> 900000)
+    - test/post-suite-clean.test.mjs:72 (60000 ms -> 900000)
+    - test/post-suite-clean.test.mjs:87 (120000 ms -> 900000)
+    - test/r11-proof-dirs.test.mjs:312 (120000 ms -> 900000)
+    - test/r11-proof-dirs.test.mjs:358 (120000 ms -> 900000)
+    - test/r11-proof-dirs.test.mjs:390 (60000 ms -> 900000)
+    - test/r11-proof-dirs.test.mjs:397 (60000 ms -> 900000)
+    - test/rule22-qr33-mutants.test.mjs:42 (120000 ms -> 900000)
+    - test/rule27-import-allowlist.test.mjs:465 (120000 ms -> 900000)
+    - test/rule27-import-allowlist.test.mjs:483 (120000 ms -> 900000)
+    - test/rule27-import-allowlist.test.mjs:495 (120000 ms -> 900000)
+    - test/rule27-import-allowlist.test.mjs:513 (120000 ms -> 900000)
+    - test/rule27-import-allowlist.test.mjs:537 (120000 ms -> 900000)
+    - test/run-checked-pause.test.mjs:17 (120000 ms -> 900000)
+    - test/wave2-calibrate.test.mjs:59 (30000 ms -> 900000)
+    - test/wave2-calibrate.test.mjs:149 (30000 ms -> 900000)
+    - test/wave3-calibrate.test.mjs:78 (30000 ms -> 900000)
+    - test/wave3-calibrate.test.mjs:80 (30000 ms -> 900000)
+    - test/wave3-calibrate.test.mjs:82 (30000 ms -> 900000)
+    - test/wave4-calibrate.test.mjs:59 (60000 ms -> 900000)
+    - test/wave4-calibrate.test.mjs:61 (60000 ms -> 900000)
+    - test/fixtures/a25-child.mjs:44 (60000 ms -> 900000)
+  - (2) Wall-clock bounds on waits/children made pause-aware (bound values unchanged; running time = elapsed minus the overlap with the gaps > 250 ms seen by a 100 ms witness thread in the test process; lower bounds stay on plain elapsed): test/a25-8-witness.test.mjs bounded-wait test: `waited >= 250 && waited < 1500` (hrtime), `ageMs() < 1000`, and the slow-witness `Date.now() - t0 < 1500` (now hrtime minus a probe witness's gap overlap); test/run-checked-pause.test.mjs lines 40 and 48: `elapsed < 30_000` around the nested runChecked child (now `running < 30_000`, `elapsed >= 4900` unchanged; found by a second sweep for elapsed upper bounds, which audit.py's patterns did not cover).
+  - (3) Kept, timeout is the asserted subject (the child must be killed with ETIMEDOUT): test/rule27-import-allowlist.test.mjs:492 (300 ms); test/rule27-import-allowlist.test.mjs:493 (300 ms); test/rule27-import-allowlist.test.mjs:531 (300 ms).
+  - (4) Exempt, `timeoutMs` passed to runChecked (the subject under test; runChecked's timeout is pause-aware running time, PAUSE-DISCOUNTED): test/rule27-import-allowlist.test.mjs:435; test/rule27-import-allowlist.test.mjs:442; test/rule27-import-allowlist.test.mjs:455; test/rule27-import-allowlist.test.mjs:463; test/rule27-import-allowlist.test.mjs:557; test/rule27-import-allowlist.test.mjs:559; test/rule27-import-allowlist.test.mjs:587; test/rule27-import-allowlist.test.mjs:588; test/rule27-import-allowlist.test.mjs:622; test/run-checked-pause.test.mjs:31; test/run-checked-pause.test.mjs:38; test/run-checked-pause.test.mjs:45.
+  - (5) NOT edited, protected policy tests (standing rule: G-64 / r-g64-* are not touched); same short wall-clock pattern, flagged to the CoS for a ruling: test/g64-proc-mem.test.mjs:27 (120000 ms); test/g64-proc-mem.test.mjs:70 (60000 ms); test/r-g64-a25-2-sec.test.mjs:43 (30000 ms); test/r-g64-a25-2-sec.test.mjs:109 (30000 ms); test/r-g64-a25-2-wiring.test.mjs:32 (30000 ms); test/r-g64-a25-2.test.mjs:85 (60000 ms); test/r-g64-a25-2.test.mjs:107 (60000 ms); test/r-g64-a25-2.test.mjs:116 (120000 ms); test/r-g64-a25-2.test.mjs:268 (120000 ms); test/r-g64-a25-2.test.mjs:302 (60000 ms). test/r-g64-stream.test.mjs:674 is a data mtime, not a timeout.
+  - (6) Iteration-counted wait loops (e.g. `for (i < N) await sleep(ms)`) count iterations, not wall time; a pause cannot use them up, so they are unchanged.
+  - (7) Residual, not in the R22-A pattern and not changed (would need an assertion change; flagged to the CoS): test/run-checked-pause.test.mjs lines 39/41 assert `0 pause(s) discounted` / no PAUSE-DISCOUNTED for a 5 s real hang, which a real VM pause > 2 s inside that 5 s would break; test/a25-8-pause.test.mjs:183 `gap_ms < 62000` and `pause lines == 1` for an injected 61 s gap on real clocks plus offsets, which a real pause inside that tick would break. Exposure is a few seconds per suite run each.

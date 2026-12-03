@@ -42,13 +42,16 @@ test('R17-B: witness() first waits (bounded) for a witness tick at or after the 
   try {
     await sleep(250);
     const t0 = process.hrtime.bigint(); const b = t0 + 300n * MS; // a gap end 300 ms in the future
-    const v = w.witness(b - 1000n * MS, b); const waited = Number((process.hrtime.bigint() - t0) / MS);
-    assert.equal(typeof v, 'number'); assert.ok(waited >= 250 && waited < 1500, `waited ${waited} ms for the tick after b`);
-    assert.ok(w.lastTickNs() >= b); assert.ok(w.ageMs() < 1000);
+    const v = w.witness(b - 1000n * MS, b); const t1 = process.hrtime.bigint();
+    // R22-A: the bound is on RUNNING time: a VM pause inside the wait (seen by this 100 ms witness as a gap) is not counted
+    const waited = Number((t1 - t0) / MS) - overlapMs(w.intervals(), t0, t1);
+    assert.equal(typeof v, 'number'); assert.ok(waited >= 250 && waited < 1500, `waited ${waited} ms (running) for the tick after b`);
+    assert.ok(w.lastTickNs() >= b); { const now = process.hrtime.bigint(); assert.ok(w.ageMs() - overlapMs(w.intervals(), w.lastTickNs(), now) < 1000); }
   } finally { await w.stop(); }
+  const probe = startWitness({ tick_ms: 100, gap_ms: 250 }); // R22-A: a pause probe for the running-time bound below
   const slow = startWitness({ tick_ms: 60000, wait_ms: 300 });
-  try { for (let i = 0; i < 500 && slow.lastTickNs() === 0n; i++) await sleep(10); assert.ok(slow.lastTickNs() > 0n, 'the slow witness thread started (its start time is published)'); await sleep(20); const b = process.hrtime.bigint(); /* R22: b after the thread's published start time (was a 50 ms race under load) */ const t0 = Date.now(); assert.equal(slow.witness(b - 1000n * MS, b), null, 'no tick after b within 300 ms'); assert.ok(Date.now() - t0 < 1500, 'bounded'); }
-  finally { await slow.stop(); }
+  try { for (let i = 0; i < 500 && slow.lastTickNs() === 0n; i++) await sleep(10); assert.ok(slow.lastTickNs() > 0n, 'the slow witness thread started (its start time is published)'); await sleep(20); const b = process.hrtime.bigint(); /* R22: b after the thread's published start time (was a 50 ms race under load) */ const t0 = process.hrtime.bigint(); assert.equal(slow.witness(b - 1000n * MS, b), null, 'no tick after b within 300 ms'); const t1 = process.hrtime.bigint(); assert.ok(Number((t1 - t0) / MS) - overlapMs(probe.intervals(), t0, t1) < 1500, 'bounded (running time; R22-A)'); }
+  finally { await slow.stop(); await probe.stop(); }
 });
 test('R17-B real freeze: SIGSTOP/SIGCONT of the WHOLE process (real witness + real pauseTick): every freeze is a pause, extended, none a stall', async () => {
   const fx = fileURLToPath(new URL('./fixtures/a25-8-freeze-probe.mjs', import.meta.url));

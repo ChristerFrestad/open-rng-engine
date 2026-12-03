@@ -56,9 +56,9 @@ test('--dry-run: cost estimate only (7.907 core-h at the defaults; duplicates 5.
   assert.equal(d.nothing_run, true); assert.deepEqual(d.entries.map((e) => e.est_core_h), [1.636, 5.375, 0.896]); assert.equal(d.total_core_h, 7.907); assert.equal(d.fits_cap, true);
   assert.deepEqual(d.entries.map((e) => [e.cells, e.df, e.minE]), [[115, 114, 5.469], [25, 24, 15.756], [729, 728, 10]]);
   assert.equal(W.dryRun(['--cap-core-h', '5']).fits_cap, false);
-  const r = spawnSync(process.execPath, ['verification/calibration/wave4-calibrate.mjs', '--dry-run', '--entries', '1'], { encoding: 'utf8', timeout: 60000 });
+  const r = spawnSync(process.execPath, ['verification/calibration/wave4-calibrate.mjs', '--dry-run', '--entries', '1'], { encoding: 'utf8', timeout: 900_000 });
   assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).total_core_h, 5.375);
-  const n = spawnSync(process.execPath, ['verification/calibration/wave4-calibrate.mjs', '--reps', '5'], { encoding: 'utf8', timeout: 60000 });
+  const n = spawnSync(process.execPath, ['verification/calibration/wave4-calibrate.mjs', '--reps', '5'], { encoding: 'utf8', timeout: 900_000 });
   assert.equal(n.status, 2); assert.match(n.stderr, /refused: --after-control/);
 });
 test('source: weightedPick mapping by cumulative weights 1, 3, 6 of T = 10; observations from the stream are well formed', () => {

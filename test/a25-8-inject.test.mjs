@@ -21,7 +21,7 @@ const BACKSTOP = join(E.ROOT, 'tools/ci/entropy-backstop.mjs');
 const PLAN = { M: 3000, N: 2, S: 3, B: 32 };
 function drive(cfg, execArgv = []) {
   const f = join(cfg.runDir, '..', `cfg-${Math.random().toString(36).slice(2)}.json`); writeFileSync(f, JSON.stringify(cfg));
-  const r = spawnSync(process.execPath, [...execArgv, '--import', BACKSTOP, DRIVER, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync(process.execPath, [...execArgv, '--import', BACKSTOP, DRIVER, f], { cwd: E.ROOT, encoding: 'utf8', timeout: 900_000 });
   let out = null; try { out = JSON.parse(r.stdout); } catch { /* died */ }
   return { out, signal: r.signal, status: r.status, stderr: r.stderr };
 }

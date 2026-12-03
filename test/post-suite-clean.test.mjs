@@ -21,7 +21,7 @@ function repo(tag) {
   writeFileSync(join(d, 'a.txt'), 'a\n'); writeFileSync(join(d, '.gitignore'), 'node_modules/\nout/\n*.log\n');
   git(d, 'add', '-A'); return d;
 }
-const run = (d) => spawnSync(process.execPath, [TOOL, '--root', d], { encoding: 'utf8', timeout: 60000 });
+const run = (d) => spawnSync(process.execPath, [TOOL, '--root', d], { encoding: 'utf8', timeout: 900_000 });
 
 test('O-R9-3: package.json is unchanged (B8/G4 pin): the check is a gate step after npm test, not an npm posttest', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
@@ -57,10 +57,10 @@ test('L-R10-1: run through a symlink (and a relative ../ path) the check still r
   const dir = mkdtempSync(join(SCR, 'link-')); const link = join(dir, 'post-suite-clean.mjs'); symlinkSync(TOOL, link);
   const d = repo('via-link'); writeFileSync(join(d, 'stray.tmp'), '');
   for (const via of [link, join(dir, '..', 'link-' + dir.split('link-').pop(), 'post-suite-clean.mjs')]) {
-    const r = spawnSync(process.execPath, [via, '--root', d], { encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(process.execPath, [via, '--root', d], { encoding: 'utf8', timeout: 900_000 });
     assert.equal(r.status, 1, `${via}: ${r.stdout}${r.stderr}`); assert.match(r.stderr, /\?\? stray\.tmp/);
   }
-  const ok = spawnSync(process.execPath, [link, '--root', ROOT], { encoding: 'utf8', timeout: 60000 });
+  const ok = spawnSync(process.execPath, [link, '--root', ROOT], { encoding: 'utf8', timeout: 900_000 });
   assert.match(ok.stdout + ok.stderr, /^post-suite clean: (0 leftover paths \(git status --porcelain --ignored --untracked-files=all; node_modules excepted\)|\d+ leftover path\(s\) after the suite)/m, 'never silent');
 });
 
@@ -69,7 +69,7 @@ test('L-R10-1: run through a symlink (and a relative ../ path) the check still r
 test('O-R10-3: with a dedicated TMPDIR (marker), any other entry is a leftover; no marker = not judged', () => {
   const d = repo('tmpd'); git(d, 'rm', '-q', '--cached', 'a.txt', '.gitignore'); rmSync(join(d, 'a.txt')); rmSync(join(d, '.gitignore'));
   const T = mkdtempSync(join(SCR, 'tmpdir-'));
-  const go = () => spawnSync(process.execPath, [TOOL, '--root', d], { encoding: 'utf8', timeout: 60000, env: { ...process.env, TMPDIR: T } });
+  const go = () => spawnSync(process.execPath, [TOOL, '--root', d], { encoding: 'utf8', timeout: 900_000, env: { ...process.env, TMPDIR: T } });
   let r = go(); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stdout, /dedicated TMPDIR/, 'no marker: TMPDIR not judged');
   writeFileSync(join(T, '.rng-dedicated-tmpdir'), '');
   r = go(); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /^post-suite clean: 0 leftover paths/m); assert.match(r.stdout, /dedicated TMPDIR .*: 0 leftover entries$/m);
@@ -84,7 +84,7 @@ test('O-R10-3: the backstop removes its proof directories (per child: sync at re
     + " spawnSync(process.execPath, ['-e', '0']); execFileSync(process.execPath, ['-e', '0']); console.log('AFTER-SYNC ' + n());"
     + " const c = spawn(process.execPath, ['-e', \"process.stdout.write('up'); process.stdin.resume()\"], { stdio: ['pipe', 'pipe', 'ignore'] });"
     + " c.stdout.once('data', () => { console.log('LIVE ' + n()); c.once('close', () => console.log('AFTER-ASYNC ' + n())); c.stdin.end(); });";
-  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), '--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120000, env: { ...process.env, TMPDIR: T } });
+  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), '--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, env: { ...process.env, TMPDIR: T } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^AFTER-SYNC 0$/m, 'each sync child\'s proof dir is removed when the call returns');
   assert.match(r.stdout, /^LIVE 1$/m, 'a live async child has its own proof dir, named after the owner pid');

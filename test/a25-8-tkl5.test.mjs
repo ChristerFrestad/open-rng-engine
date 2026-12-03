@@ -23,7 +23,7 @@ function newRun(tag) {
   const d = mkdtempSync(join(SCR, `${tag}-`)); const runDir = join(d, 'rd'); const mirrorDir = join(d, 'mirror');
   const plan = E.a8Plan({ M: 3000, N: 2, S: 2, B: 32 }); const planPath = join(d, 'plan.json'); writeFileSync(planPath, JSON.stringify(plan));
   const cli = (cmd, extra = {}) => {
-    const p = spawnSync(process.execPath, [DRIVER, JSON.stringify({ cmd, runDir, mirrorDir, planPath, tag, ...extra })], { encoding: 'utf8', timeout: 120000 });
+    const p = spawnSync(process.execPath, [DRIVER, JSON.stringify({ cmd, runDir, mirrorDir, planPath, tag, ...extra })], { encoding: 'utf8', timeout: 900_000 });
     return { signal: p.signal, status: p.status, out: p.stdout ? (() => { try { return JSON.parse(p.stdout); } catch { return null; } })() : null, err: p.stderr };
   };
   const ev = () => keylessView(join(runDir, 'run'), mirrorDir, plan.run_id).events;

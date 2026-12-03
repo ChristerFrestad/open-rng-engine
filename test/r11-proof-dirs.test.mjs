@@ -309,7 +309,7 @@ const run = (args, env) => new Promise((r) => { const c = spawn(process.execPath
   console.log(JSON.stringify({ a, b, left: readdirSync(process.env.TMPDIR).filter((n) => n.startsWith('ebs-proof-')) }));
   process.kill(process.pid, 'SIGKILL');
 })();`;
-  const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: penv(T) });
+  const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: penv(T) });
   assert.equal(r.signal, 'SIGKILL', `${r.stdout}\n${r.stderr}`);
   assert.deepEqual(JSON.parse(r.stdout), { a: 'SIGKILL', b: 'SIGKILL', left: [] }, r.stderr);
   assert.deepEqual(proofDirsIn(T), [], 'nothing left after the parent itself was SIGKILLed');
@@ -355,7 +355,7 @@ process.on('uncaughtException', (e) => { console.log(JSON.stringify({ msg: e.mes
 const grant = { base: 'grant-1@thr', live: () => true, next: () => 'grant-1@thr#1', proof: (c) => { path = ev.childProofPath(c); there = existsSync(path); throw new Error('R11-READER-THROWS'); } };
 const spawnPart = (st, j, calls, token) => spawn(process.execPath, [${JSON.stringify(FAKE)}, '--run', plan.run_id, '--stream', st.id, '--rep', st.rep, '--j', String(j), '--calls', String(calls), '--off', '0', '--seed', 's', '--fault', 'none', '--grant', token], { env: { ...process.env, ENTROPY_BACKSTOP_GRANT: token }, stdio: ['ignore', 'ignore', 'inherit', 'pipe'] });
 L.runStreamCore(plan, s, { spawnPart, runDir: mkdtempSync(join(tmpdir(), 'thr-')), expect: { src: P.srcManifest(${JSON.stringify(ROOT)}) }, grant, maxAttempts: 1 });`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: penv(T) });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: penv(T) });
   assert.equal(r.signal, 'SIGKILL', `${r.stdout}\n${r.stderr}`);
   assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)), { msg: 'R11-READER-THROWS', there: true, gone: true }, r.stderr);
   assert.deepEqual(proofDirsIn(T), [], 'nothing left (the parent was SIGKILLed: no at-exit fallback)');
@@ -387,14 +387,14 @@ test('R11 N-PV-1: launcherShape compares childProof with the bare read of the re
 });
 
 // ---------------- sweep at backstop start (CoS 11:13 item 3) ----------------
-const sweepIn = (T) => spawnSync(process.execPath, ['-e', '0'], { encoding: 'utf8', timeout: 60_000, env: penv(T) });
+const sweepIn = (T) => spawnSync(process.execPath, ['-e', '0'], { encoding: 'utf8', timeout: 900_000, env: penv(T) });
 const deadPid = () => { const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }); return Number(r.stdout); };
 test('R11 sweep: a parent SIGKILLed with a live child leaves its owner-named dir; the next backstop start removes it', () => {
   const T = tmp('sweep-dead');
   const inner = `const { spawn } = require('node:child_process');
 const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', detached: true }); c.unref();
 setTimeout(() => { console.log(JSON.stringify({ pid: process.pid, child: c.pid })); process.kill(process.pid, 'SIGKILL'); }, 300);`;
-  const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', env: penv(T) });
+  const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: penv(T) });
   assert.equal(r.signal, 'SIGKILL', r.stderr);
   const { pid, child } = JSON.parse(r.stdout);
   try {

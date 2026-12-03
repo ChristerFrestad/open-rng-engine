@@ -462,7 +462,7 @@ test('L-R10-2: a child that exits 0 before it proves is still the fail-closed pr
   const inner = `import { runChecked } from ${JSON.stringify(lib)};
 try { runChecked('pre-exit', ['--require', ${JSON.stringify(PRE_PROOF)}, '-e', '0'], { timeoutMs: 60000, env: { ...process.env, PRE_PROOF_MODE: 'exit' } }); console.log('NO-THROW'); }
 catch (e) { console.log('THREW ' + e.message); }`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL' });
   assert.equal(r.error, undefined, String(r.error));
   assert.match(r.stdout, /^THREW CHILD-FAILED: pre-exit child did not run \(entropy-backstop: node child did not prove the backstop is loaded \(spawnSync\)\)$/m, `${r.stdout}\n${r.stderr}`);
   assert.equal(r.status, 1, 'the proof failure sets the exit code');
@@ -480,7 +480,7 @@ let out = 'NO-THROW';
 try { const r = spawnSync(process.execPath, ['--require', ${JSON.stringify(PRE_PROOF)}, '-e', '0'], { encoding: 'utf8', env: { ...process.env, PRE_PROOF_MODE: 'term' } }); out += ' ' + r.signal + ' ' + JSON.stringify(r.stdout); }
 catch (e) { out = 'THREW ' + e.message; }
 console.log(out); console.log('failures=' + B.proofFailures.length + ' notes=' + (B.proofNotes ? B.proofNotes.length : 'none'));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: preloadEnv() });
   assert.equal(r.error, undefined, String(r.error));
   assert.match(r.stdout, /^THREW entropy-backstop: node child did not prove the backstop is loaded \(spawnSync\)$/m, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /^failures=1 notes=0$/m, r.stdout);
@@ -492,7 +492,7 @@ const pre = ${JSON.stringify(PRE_PROOF)}; const res = [];
 const t = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push(t.error && t.error.code);
 try { execFileSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', stdio: 'pipe', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push('NO-THROW'); } catch (e) { res.push(e.code); }
 console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes ? B.proofNotes.length : null, code: process.exitCode ?? 0 }));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: preloadEnv() });
   assert.equal(r.error, undefined, String(r.error));
   assert.deepEqual(JSON.parse(r.stdout), { res: ['ETIMEDOUT', 'ETIMEDOUT'], failures: 0, notes: 2, code: 0 }, r.stderr);
   assert.equal((r.stderr.match(/^entropy-backstop: proof-failure note: node child did not prove the backstop is loaded \((spawnSync|execFileSync) .*\); exempt: stopped by the parent's own limit \(ETIMEDOUT\)$/gm) ?? []).length, 2, r.stderr);
@@ -510,7 +510,7 @@ for (const [mode, o] of [['flood3', {}], ['flood', { maxBuffer: 1024 }]]) {
   catch (e) { res.push('THREW ' + e.message); }
 }
 console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes.length }));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: preloadEnv() });
   assert.equal(r.error, undefined, String(r.error));
   const msg = 'THREW entropy-backstop: node child did not prove the backstop is loaded (spawnSync)';
   assert.deepEqual(JSON.parse(r.stdout), { res: [msg, msg], failures: 2, notes: 0 }, r.stderr);
@@ -534,7 +534,7 @@ console.log(JSON.stringify([a, b.signal, c.signal, c.error && c.error.code, e.st
 process.kill(process.pid, 'SIGKILL');`;
     const env = { ...process.env, TMPDIR: d };
     if (!/entropy-backstop/.test(env.NODE_OPTIONS ?? '')) env.NODE_OPTIONS = `--import ${new URL('../tools/ci/entropy-backstop.mjs', import.meta.url).href} ${env.NODE_OPTIONS ?? ''}`.trim();
-    const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL', env });
+    const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env });
     assert.equal(r.signal, 'SIGKILL', `${r.stdout}\n${r.stderr}`);
     assert.equal(r.stdout.trim(), JSON.stringify(['THREW', 'SIGKILL', 'SIGKILL', 'ETIMEDOUT', 0]), r.stderr);
     assert.deepEqual(readdirSync(d).filter((x) => x.startsWith('ebs-proof-')), [], 'no ebs-proof dir may be left in the dedicated TMPDIR');

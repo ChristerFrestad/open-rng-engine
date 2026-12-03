@@ -39,7 +39,7 @@ for (const [label, from, to, killer] of MUTANTS) {
     const file = join(CI, `_scratch-qr33-${label.slice(0, 4).replace(/[^A-Za-z0-9]/g, '')}.mjs`);
     try {
       writeFileSync(file, src.replace(from, () => to));
-      const r = spawnSync(process.execPath, [file, '--self-test'], { encoding: 'utf8', timeout: 120_000, cwd: ROOT });
+      const r = spawnSync(process.execPath, [file, '--self-test'], { encoding: 'utf8', timeout: 900_000, cwd: ROOT });
       const out = `${r.stdout}\n${r.stderr}`;
       assert.notEqual(r.status, 0, `${label} survived:\n${out}`);
       assert.match(out, killer, `${label}: expected killer ${killer}:\n${out}`);

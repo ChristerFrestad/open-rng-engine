@@ -75,11 +75,11 @@ test('--dry-run: cost estimate only (4.548 core-h at the defaults (L-R9-2 measur
   for (const x of d.entries) assert.equal(x.c_core_s_per_outcome, W.C_MEASURED[x.id], x.id);
   assert.equal(Object.keys(W.C_MEASURED).length, 12); assert.match(d.basis ?? W.COST_BASIS, /measured on the wave-3 code/);
   assert.equal(W.dryRun(['--entries', '9', '--reps', '100']).total_core_h, 0.104);
-  const r = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs', '--dry-run', '--entries', '0,11'], { encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs', '--dry-run', '--entries', '0,11'], { encoding: 'utf8', timeout: 900_000 });
   assert.equal(r.status, 0, r.stderr); const o = JSON.parse(r.stdout); assert.equal(o.total_core_h, 2.292);
-  const n = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs'], { encoding: 'utf8', timeout: 30000 });
+  const n = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs'], { encoding: 'utf8', timeout: 900_000 });
   assert.equal(n.status, 2); assert.match(n.stderr, /refused: --after-control/);
-  const bad = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs', '--dry-run', '--cap-core-h', '61'], { encoding: 'utf8', timeout: 30000 });
+  const bad = spawnSync(process.execPath, ['verification/calibration/wave3-calibrate.mjs', '--dry-run', '--cap-core-h', '61'], { encoding: 'utf8', timeout: 900_000 });
   assert.equal(bad.status, 2); assert.match(bad.stderr, /<= 60/);
 });
 test('source + a tiny replicate (not a calibration): deterministic per (stream, rep), well formed; Lehmer reads lazily', () => {
