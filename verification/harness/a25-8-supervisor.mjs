@@ -792,9 +792,10 @@ export function pauseTick(ctx, dm, dw, m, w, extend) {
   const cap = gapMs > PAUSE_RULE.single_cap_s * 1000 ? 'single'
     : runWall >= PAUSE_RULE.cum_min_run_wall_s * 1000 && cum > PAUSE_RULE.cum_frac * runWall ? 'cumulative' : null; // CoS 20:30: 10 h floor
   const parts = [...ctx.live.keys()];
+  const wiv = typeof wf.within === 'function' ? wf.within(m - dm, m).map(([s, e]) => [String(s), String(e)]) : null; // R17-C
   const o = ctx.emit({ kind: 'pause', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs,
     start_wall_ms: w - dw, end_wall_ms: w, wall_gap_ms: dw, t_wall_ms: w, parts, extended: extend ? parts : [], cum_pause_ms: cum, run_wall_ms: runWall, cap,
-    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit, wall_agrees: Math.abs(Number(dw) - gapMs) <= PAUSE_RULE.band_wall_tol_ms });
+    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit, witness_intervals: wiv, wall_agrees: Math.abs(Number(dw) - gapMs) <= PAUSE_RULE.band_wall_tol_ms });
   ps.cum_ms = cum;
   if (extend) for (const l of ctx.live.values()) { const t = l.lastMono + dm; l.lastMono = t < m ? t : m; }
   if (cap && extend) setHfr(ctx, [o.seq]);

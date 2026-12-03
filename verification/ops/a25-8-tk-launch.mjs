@@ -312,7 +312,7 @@ export function spawnLogged(argv, { cwd, logFile, spawn: spawnFn = spawn, now = 
 }
 
 // E-R18-3 (2): the per-execution exclusion count line (launcher.log), from runTk's onProgress.
-export const excludedLine = (x) => `exec idx=${x.idx} kind=${x.kind} entry=${x.entry} excluded segments=${x.excluded.segments} fsync=${x.excluded.fsync} replay=${x.excluded.replay} pauses=${x.excluded.pauses} pair_rerun=${x.excluded.pair_rerun}`;
+export const excludedLine = (x) => `exec idx=${x.idx} kind=${x.kind} entry=${x.entry} excluded segments=${x.excluded.segments} fsync=${x.excluded.fsync} replay=${x.excluded.replay} pauses=${x.excluded.pauses} pair_rerun=${x.excluded.pair_rerun} pause_dropped_fsync=${x.excluded.pause_dropped_fsync ?? 0} pause_wall_ms=${x.excluded.pause_wall_ms ?? 0}${x.excluded.pair_rerun_cause ? ` pair_rerun_cause=${x.excluded.pair_rerun_cause}` : ''}`; // R17-C
 
 // E-R18-3 (5) (CoS 23:15 CET; CONTROL-RESULT-16 L-R16-1, a NAMED LIMIT): the count of kernel 'virtual machine fork' lines
 // (the host snapshot/fork marker, 'crng reseeded due to virtual machine fork') in the kernel log, read-only from /dev/kmsg

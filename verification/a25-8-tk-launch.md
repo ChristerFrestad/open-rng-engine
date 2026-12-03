@@ -70,3 +70,9 @@ watches one `<run>/run/EVENTS*`, so `watchdog` above is the T-K trigger (same `d
 - A single pause of 600-3600 s is auto-extended (`pause` line with `review_band: true`); only > 3600 s is HOLD-FOR-REVIEW.
 - A tick gap the supervisor's own-thread witness heartbeat did not see is a `stall` line and is not discounted.
 - `sessions.jsonl` records `vm_fork: {count, source}` at each worker session start; the watchdog status prints `vm-fork: count=<n> source=/dev/kmsg (named limit L-R16-1)`. A count that grows during the run means the host forked/snapshotted the VM; report it (off-box anchor: later).
+
+## R21 (CoS rulings R17 00:45 and R17-C 01:05 CET, ERRATA E-R18-4)
+- tk-state `hold-for-review`: a grid pair had a pause-caused fsync shortfall twice (R17-C). The watchdog prints `ALERT: T-K state is hold-for-review: ...`, exits 2 and never resumes it. A human decides (CoS).
+- heartbeat.log `ALERT witness-dead age_ms=N` (and the watchdog's `pause-summary: ... witness=DEAD` + `ALERT: the VM-pause witness thread is dead`, exit 2): from then on every pause is classified a stall (not discounted). Stop and report; do not resume until reviewed.
+- launcher.log exclusion lines now carry `pause_wall_ms` (pause running time subtracted from the execution wall) and `pause_dropped_fsync`; a `pair_rerun_cause=pause-fsync-shortfall` is the one allowed re-run.
+- Pause lines in EVENTS carry `witness_intervals` (what is subtracted), `witness_gap_ms` and `wall_agrees`; `stall` lines say `witness: no-tick | no-matching-gap | no-witness`.

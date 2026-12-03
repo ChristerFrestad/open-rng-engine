@@ -17,6 +17,10 @@ import { Worker } from 'node:worker_threads';
 export const WITNESS_RULE = Object.freeze({ tick_ms: 1000, gap_ms: 2500, ring: 256, wait_ms: 2500, dead_ms: 10000 });
 const THREAD = new URL('./a25-8-witness-thread.mjs', import.meta.url);
 
+export function clipIntervals(intervals, a, b) {
+  const out = []; for (const [s, e] of intervals) { const lo = s > a ? s : a, hi = e < b ? e : b; if (hi > lo) out.push([lo, hi]); }
+  return out.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+}
 export function overlapMs(intervals, a, b) {
   let ns = 0n;
   for (const [s, e] of intervals) { const lo = s > a ? s : a, hi = e < b ? e : b; if (hi > lo) ns += hi - lo; }
@@ -51,6 +55,9 @@ export function startWitness({ tick_ms = WITNESS_RULE.tick_ms, gap_ms = WITNESS_
     return true;
   };
   const witness = (a, b) => { const A = BigInt(a), B = BigInt(b); if (!waitTick(B)) return null; return overlapMs(intervals(), A, B); };
+  // R17-C (CoS ruling R17-C, 01:05 CET): the witness's own gap intervals clipped to [a, b] (call after witness(a, b));
+  // the pause line records them and the T-K pair wall subtracts them (not the supervisor tick interval).
+  witness.within = (a, b) => clipIntervals(intervals(), BigInt(a), BigInt(b));
   return { witness, intervals, alive: () => Atomics.load(I, 1) === 1, lastTickNs, ageMs: () => Number((now() - lastTickNs()) / 1000000n), stop: () => w.terminate() };
 }
 

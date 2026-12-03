@@ -69,3 +69,15 @@ test('R17-B real freeze: SIGSTOP/SIGCONT of the WHOLE process (real witness + re
     assert.ok(r.rows.every((x) => x.extended), 'every freeze extended the deadline');
   } finally { try { ch.kill('SIGKILL'); } catch { /* gone */ } }
 });
+
+test('R17-C: witness.within(a, b) = the witness gap intervals clipped to [a, b]; pauseTick records them on the pause line', async () => {
+  const { clipIntervals } = await import('../verification/ops/a25-8-witness.mjs');
+  assert.deepEqual(clipIntervals([[50n, 120n], [10n, 20n], [300n, 400n]], 0n, 100n), [[10n, 20n], [50n, 100n]]);
+  const { pauseTick } = await import('../verification/harness/a25-8-supervisor.mjs');
+  const wf = () => 40000; wf.within = (a, b) => [[a + 1000000000n, b]];
+  const lines = []; const live = new Map([['p0', { lastMono: 0n }]]);
+  const ctx = { session: 1, seams: { pauseWitness: wf }, live, pause: { cum_ms: 0, run_start_wall_ms: 0 }, emit: (o) => { lines.push(o); return { ...o, seq: lines.length }; } };
+  const m = 100n * 1000000000n, dm = 41n * 1000000000n; pauseTick(ctx, dm, 41000, m, 100000, true);
+  assert.equal(lines[0].kind, 'pause'); assert.deepEqual(lines[0].witness_intervals, [[String(m - dm + 1000000000n), String(m)]]);
+  const w = startWitness(); try { assert.equal(typeof w.witness.within, 'function'); } finally { await w.stop(); }
+});

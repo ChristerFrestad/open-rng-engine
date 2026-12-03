@@ -416,7 +416,7 @@ test('E-R18-3 (5): the vm-fork count is read-only (O_RDONLY|O_NONBLOCK, no write
   assert.equal(r.status, 'COUNT-DONE'); assert.deepEqual(r.count[0].excluded, ex);
   const sess = readFileSync(join(x.runDir, 'sessions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(sess.at(-1).vm_fork, { count: 7, source: 'fake' });
-  assert.match(readFileSync(join(x.runDir, 'launcher.log'), 'utf8'), /exec idx=0 kind=grid entry=e excluded segments=1 fsync=3 replay=0 pauses=1 pair_rerun=true/);
+  assert.match(readFileSync(join(x.runDir, 'launcher.log'), 'utf8'), /exec idx=0 kind=grid entry=e excluded segments=1 fsync=3 replay=0 pauses=1 pair_rerun=true pause_dropped_fsync=\d+ pause_wall_ms=\d+/);
 });
 
 // CoS ruling R17 (2026-12-03 00:45 CET): R17-A pause re-run budget -> review (not HOLD); O-R17-4 dead witness = ALERT.

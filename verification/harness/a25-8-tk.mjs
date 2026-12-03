@@ -20,9 +20,9 @@ export const ALPHA = 0.05;
 export const W_PARTS = 8; // sizing: one segment = 8 parts x seg wall, W = 8 (ANTATT in the sizing itself)
 export const GRID_PAIRS = 5; // prereg §2 / sizing: 10 paired segments = 5 WAL-on + 5 WAL-off
 export const FILL_CHUNK = 3; // ANTATT: fill segments run as parts of up to 3 consecutive segments (gives the WAL-bytes row its 3 consecutive WAL-on segments)
-// R17-A (CoS ruling R17): the pause-excluded re-run budget per grid pair (dev proposal, see CONTROL-REQUEST-19 and the
-// r21 simulation); a pair hit by a pause more often than this sends the COUNT loop to HOLD-FOR-REVIEW (not HOLD).
-export const PAUSE_RERUN_CAP = 40;
+// R17-A/R17-C (CoS rulings R17 00:45 and R17-C 01:05 CET): pause re-runs per grid pair, only for an fsync shortfall caused
+// by pause drops (R17-C safety net); one re-run, the second shortfall sends the COUNT loop to HOLD-FOR-REVIEW (not HOLD).
+export const PAUSE_RERUN_CAP = 1; // R17-C: a pause fsync shortfall re-runs a pair once; the second = HOLD-FOR-REVIEW
 export const NMIN = Object.freeze({ // prereg §4
   fsync: { min_batches: 299, max_excl: 0.20 },
   overhead: { pairs: 5, max_frac: 0.02, max_excl: 0 },
@@ -119,20 +119,30 @@ export function hbRecords(events) {
 }
 // E-R18-3 (1)/(2): the recorded VM pause intervals of one execution (supervisor 'pause' lines; a 'stall' is not a pause).
 // Pause lines are within one session, so one boot's monotonic clock, like the hb lines they are subtracted from.
-export const pauseIntervals = (events) => { const tg = sessionTags(events); return events.flatMap((o, i) => (o.kind === 'pause' ? [[BigInt(o.start_mono_ns), BigInt(o.end_mono_ns), o.seq, o.session ?? tg[i]]] : [])); };
+// R17-C (CoS ruling R17-C, 2026-12-03 01:05 CET): a pause line that carries the witness's own gap intervals
+// (witness_intervals, 1 s witness tick) contributes THOSE, not the supervisor tick interval [start, end] (up to one 5 s
+// supervisor tick wider). Older lines without them (unit fixtures): [start, end] as before.
+export const pauseIntervals = (events) => { const tg = sessionTags(events); return events.flatMap((o, i) => {
+  if (o.kind !== 'pause') return [];
+  const s = o.session ?? tg[i];
+  if (Array.isArray(o.witness_intervals) && o.witness_intervals.length) return o.witness_intervals.map(([a, b]) => [BigInt(a), BigInt(b), o.seq, s]);
+  return [[BigInt(o.start_mono_ns), BigInt(o.end_mono_ns), o.seq, s]];
+}); };
+const sameS = (a, b) => a == null || b == null || a === b;
+const pauseOverlapNs = (pv, t0, t1, s) => { let ns = 0n; for (const [a, b, , is] of pv) { if (!sameS(is, s)) continue; const lo = a > t0 ? a : t0, hi = b < t1 ? b : t1; if (hi > lo) ns += hi - lo; } return ns; };
 // F-R16-1: H is running time: every pause interval's overlap is subtracted from each part's exposure.
 export function partHours(events) { return exposureFromHb(hbRecords(events), pauseIntervals(events)); }
 // Review ticks (e5.4 P5): [t - dm, t] of every clock-gap line of class review. A pure tick excludes nothing (M-A8-173).
 export const reviewIntervals = (events) => { const tg = sessionTags(events); return events.flatMap((o, i) => (o.kind === 'clock-gap' && o.class === 'review' ? [[BigInt(o.t_mono_ns) - BigInt(o.mono_delta_ms) * 1000000n, BigInt(o.t_mono_ns), o.seq, o.session ?? tg[i]]] : [])); };
-const sameS = (a, b) => a == null || b == null || a === b;
 const overlaps = (iv, t0, t1, s = null) => iv.some(([a, b, , is]) => sameS(is, s) && BigInt(t0) <= b && BigInt(t1) >= a);
 // One execution's samples from its EVENTS (tk-sample lines). Exclusion is per segment (B-8): every fdatasync sample of
 // a segment whose [t0, t1] overlaps a review interval is excluded, with the clock-gap seqs listed.
 // R17-A (CoS ruling R17, 2026-12-03 00:45 CET; CONTROL-RESULT-17 F-R17-2; supersedes E-R18-3 (2)): a pause interval
 // touches ONLY time-valued samples. (i) fsync latencies: a batch whose own [end - ns, end] (fsync_end_ns, per batch;
 // older lines without it: the segment's [t0, t1]) overlaps a pause is DROPPED from the pool: neither kept nor counted in
-// the frozen exclusion numerator or denominator (pause_dropped_fsync). (ii) the grid execution wall (overhead pair): a
-// pause inside it marks pause_hit_wall, and runTk re-runs the pair (the existing re-run). rss, wal_bytes and replay are
+// the frozen exclusion numerator or denominator (pause_dropped_fsync). (ii) the grid execution wall (overhead pair): R17-C
+// (01:05 CET) the pause running time inside [t0, t1] (witness intervals) is SUBTRACTED from the wall (pause_wall_ns);
+// pause_hit_wall marks it; no re-run for a pause (runTk: only the fsync-shortfall safety net). rss, wal_bytes and replay are
 // non-time rows: pause-overlapping samples are kept as normal. Review intervals (measurement exclusions) are unchanged:
 // flagged review, counted in the frozen limits. excluded = the per-execution counts, logged by runTk.
 export function samplesFromEvents(events) {
@@ -140,7 +150,7 @@ export function samplesFromEvents(events) {
   const segs = []; const reps = [];
   events.forEach((o, i) => { if (o.kind === 'tk-sample' && o.sample === 'segment') segs.push([o, tg[i]]); else if (o.kind === 'tk-sample' && o.sample === 'replay') reps.push([o, tg[i]]); });
   const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, pause_hit_wall: false, excluded_by: iv.map((x) => x[2]),
-    excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length, pause_dropped_fsync: 0, pause_hit_wall: false } };
+    pause_wall_ns: 0, excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length, pause_dropped_fsync: 0, pause_hit_wall: false, pause_wall_ms: 0 } };
   const bySeg = new Map();
   for (const [g, sg] of segs) {
     const review = overlaps(iv, g.t0_mono_ns, g.t1_mono_ns, sg);
@@ -160,8 +170,9 @@ export function samplesFromEvents(events) {
   for (const [r, sr] of reps) { const rv = overlaps(iv, r.t0_mono_ns, r.t1_mono_ns, sr); if (rv) out.excluded.replay += 1; out.replay.push({ ns: r.ns, review: rv }); }
   if (segs.length) {
     const t0 = segs.reduce((a, [g]) => (BigInt(g.t0_mono_ns) < a ? BigInt(g.t0_mono_ns) : a), BigInt(segs[0][0].t0_mono_ns)); const t1 = BigInt(segs.at(-1)[0].t1_mono_ns);
-    out.wall_ns = Number(t1 - t0);
-    out.pause_hit_wall = segs.some(([g, sg]) => overlaps(pv, g.t0_mono_ns, g.t1_mono_ns, sg)); out.excluded.pause_hit_wall = out.pause_hit_wall;
+    const pz = pauseOverlapNs(pv, t0, t1, segs.at(-1)[1]); // R17-C: pause running time subtracted from the wall
+    out.wall_ns = Number(t1 - t0 - pz); out.pause_wall_ns = Number(pz); out.excluded.pause_wall_ms = Number(pz / 1000000n);
+    out.pause_hit_wall = pz > 0n; out.excluded.pause_hit_wall = out.pause_hit_wall;
   }
   return out;
 }
@@ -285,16 +296,23 @@ export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExt
       count.push({ ...r, kind: x.kind, entry: x.entry, excluded: ex }); H += partHours(r.events);
       for (const k of Object.keys(samples)) if (k !== 'pairs') samples[k].push(...(smp[k] ?? []).map((v) => ({ ...v, entry: x.entry })));
       if (x.kind === 'grid') { // pair the WAL-on and WAL-off walls
-        const key = `${x.entry}#${x.pair}`; const w = smp.wall_ns; const rv = smp.review === true; const ph = smp.pause_hit_wall === true;
+        // R17-C (CoS ruling R17-C, 01:05 CET; supersedes the re-run part of R17-A): a pause never re-runs a pair; its
+        // witness-interval running time is already subtracted from each side's wall (samplesFromEvents). Safety net: a pair
+        // whose kept fsync batches (both sides) fell below the frozen NMIN.fsync.min_batches BECAUSE of pause drops (the pair
+        // dropped >= 1 batch and would have met it without the drops) is re-run once; a second shortfall on the same pair =
+        // HOLD-FOR-REVIEW. A review tick re-runs the pair as before (measurement exclusion, frozen counts).
+        const key = `${x.entry}#${x.pair}`; const w = smp.wall_ns; const rv = smp.review === true;
+        const kept = smp.fsync.filter((f) => !f.review).length, dropped = smp.excluded.pause_dropped_fsync;
         const side = x.wal ? 'on' : 'off';
-        if (!pending.has(key)) pending.set(key, { [side]: w, review: rv, pause: ph, items: { [side]: x } });
-        else { const p = pending.get(key); p[side] = w; p.items[side] = x; p.review = p.review || rv; p.pause = p.pause || ph; pending.delete(key);
-          if (p.review || p.pause) {
-            ex.pair_rerun = true; ex.pair_rerun_cause = p.review ? 'review' : 'pause';
-            if (!p.review) { // R17-A: the pause-excluded re-run budget, per grid pair (PAUSE_RERUN_CAP); over it = review, not HOLD
-              const n = (pauseReruns.get(key) ?? 0) + 1; pauseReruns.set(key, n); ex.pause_reruns = n;
+        if (!pending.has(key)) pending.set(key, { [side]: w, review: rv, kept, dropped, items: { [side]: x } });
+        else { const p = pending.get(key); p[side] = w; p.items[side] = x; p.review = p.review || rv; p.kept += kept; p.dropped += dropped; pending.delete(key);
+          const short = !p.review && p.dropped > 0 && p.kept < NMIN.fsync.min_batches && p.kept + p.dropped >= NMIN.fsync.min_batches;
+          if (p.review || short) {
+            ex.pair_rerun = true; ex.pair_rerun_cause = p.review ? 'review' : 'pause-fsync-shortfall';
+            if (short) {
+              const n = (pauseReruns.get(key) ?? 0) + 1; pauseReruns.set(key, n); ex.pause_reruns = n; ex.pair_fsync_kept = p.kept; ex.pair_fsync_dropped = p.dropped;
               if (n > pauseRerunCap) { onProgress({ idx: x.idx, kind: x.kind, entry: x.entry, H, excluded: ex });
-                return { status: 'HOLD-FOR-REVIEW', why: `pause re-run budget exceeded: pair ${key} hit by a pause ${n} times (cap ${pauseRerunCap}, R17-A)`, H, report: tkReport(samples, entries), count, pause_reruns: Object.fromEntries(pauseReruns) }; }
+                return { status: 'HOLD-FOR-REVIEW', why: `pause fsync shortfall again: pair ${key} kept ${p.kept} < ${NMIN.fsync.min_batches} fsync batches after ${n - 1} re-run (R17-C)`, H, report: tkReport(samples, entries), count, pause_reruns: Object.fromEntries(pauseReruns) }; }
             }
             // re-run the pair in its planned order with each side's own plan (R17: was both sides with the second's plan)
             const a = p.items.on, b = p.items.off; const first = a.idx < b.idx ? a : b, second = first === a ? b : a;
