@@ -237,6 +237,21 @@ reg('T-PAUSE (s) R17 O-R17-5: a 700 s mono gap whose wall clock did not move goe
   const pz = kinds(d, 'pause'); assert.equal(pz.length, 1); assert.equal(pz[0].wall_agrees, false); assert.equal(pz[0].review_band, false); assert.deepEqual(pz[0].extended, []);
   assert.equal(kinds(d, 'clock-gap').filter((g) => g.class === 'review').length, 1);
 });
+// (t)/(t2): R18-A finding 3 (CoS 02:55 CET): a VM fork inside a >= 600 s pause moves the wall clock past mono; a wall
+// excess explained by a NEW kmsg fork line (seq above the session-start one) is tolerated and logged, no false review.
+const forkWitness = (seqs) => { let i = 0; const f = (a, b) => Number((BigInt(b) - BigInt(a)) / 1000000n); f.forkSeq = () => seqs[Math.min(i++, seqs.length - 1)]; return f; };
+reg('T-PAUSE (t) R18-A: a VM fork inside a 700 s pause (wall +60 s, new fork line) is auto-extended with fork_tolerated logged, no review', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, witness: forkWitness([5, 6]), ticks: [[0n, 7200000], ...silent(9), [700n * S, 760000], T29, 'release'] });
+  assert.equal(r.status, 'complete', JSON.stringify(r));
+  const pz = kinds(d, 'pause'); assert.equal(pz.length, 1); assert.equal(pz[0].review_band, true); assert.equal(pz[0].wall_agrees, false); assert.deepEqual(pz[0].fork_tolerated, { fork_seq: 6, prev_fork_seq: 5 }); assert.deepEqual(pz[0].extended, pz[0].parts);
+  assert.equal(kinds(d, 'clock-gap').filter((g) => g.class === 'review').length, 0); assert.equal(kinds(d, 'hold-for-review').length, 0);
+});
+reg('T-PAUSE (t2) R18-A: the same wall excess WITHOUT a new fork line (same seq) still goes to review; a wall SHORTFALL is never fork-tolerated', async () => {
+  const d = fresh(); const r = await session({ d, gate: true, witness: forkWitness([5, 5]), ticks: [[0n, 7200000], [700n * S, 760000], 'release'] });
+  assert.equal(r.status, 'hold-for-review', JSON.stringify(r)); assert.equal(kinds(d, 'pause')[0].fork_tolerated, undefined);
+  const d2 = fresh(); const r2 = await session({ d: d2, gate: true, witness: forkWitness([5, 9]), ticks: [[0n, 7200000], [700n * S, 0], 'release'] });
+  assert.equal(r2.status, 'hold-for-review', JSON.stringify(r2)); assert.equal(kinds(d2, 'pause')[0].fork_tolerated, undefined);
+});
 // (q3): R17-B: the witness returns null (no tick after the gap end within its wait): a stall 'no-tick', not discounted.
 reg('T-PAUSE (q3) R17-B: a witness with no tick after the gap end (null) is a STALL no-tick, not discounted: FINDING + HOLD', async () => {
   const d = fresh(); const r = await session({ d, gate: true, witness: () => null, ticks: [[0n, 7200000], ...silent(9), [61n * S, 61000], T29, 'release'] });

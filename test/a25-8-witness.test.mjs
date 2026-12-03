@@ -81,3 +81,14 @@ test('R17-C: witness.within(a, b) = the witness gap intervals clipped to [a, b];
   assert.equal(lines[0].kind, 'pause'); assert.deepEqual(lines[0].witness_intervals, [[String(m - dm + 1000000000n), String(m)]]);
   const w = startWitness(); try { assert.equal(typeof w.witness.within, 'function'); } finally { await w.stop(); }
 });
+
+test('R18-A finding 3: lastForkSeq / kmsgForkSeq read the kmsg seq of the last fork line (read-only); witness.forkSeq is bound', async () => {
+  const { lastForkSeq, kmsgForkSeq } = await import('../verification/ops/a25-8-witness.mjs');
+  assert.equal(lastForkSeq('6,4,1,-;x\n6,9,2,-;random: crng reseeded due to virtual machine fork\n6,12,3,-;y'), 9); assert.equal(lastForkSeq('6,4,1,-;x'), null);
+  const chunks = ['6,21,5,-;random: crng reseeded due to virtual machine fork'];
+  assert.equal(kmsgForkSeq({ io: { openSync: () => { throw Object.assign(new Error('x'), { code: 'EPERM' }); } } }), null, 'unreadable = null');
+  const { constants } = await import('node:fs'); let flags = null;
+  const io2 = { openSync: (p, f) => { flags = f; return 7; }, readSync: (fd, b) => { if (!chunks.length) { const e = new Error('again'); e.code = 'EAGAIN'; throw e; } return b.write(chunks.shift()); }, closeSync: () => {} };
+  assert.equal(kmsgForkSeq({ io: io2 }), 21); assert.equal(flags, constants.O_RDONLY | constants.O_NONBLOCK);
+  const w = startWitness(); try { assert.equal(typeof w.witness.forkSeq, 'function'); } finally { await w.stop(); }
+});

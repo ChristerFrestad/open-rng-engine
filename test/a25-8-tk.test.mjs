@@ -162,7 +162,21 @@ test('T-K samples from a real supervisor run (fake helper): one tk-sample per co
   const noFin = ev.filter((o) => !(o.kind === 'hb' && o.final === true));
   assert.ok(TK.partHours(ev) > TK.partHours(noFin), `${TK.partHours(ev)} > ${TK.partHours(noFin)}`);
   const recs = TK.hbRecords(ev); for (const g of segs.filter((x) => x.seg === 2)) assert.equal(recs.filter((h) => h.part === g.part).at(-1).t_mono_ns, BigInt(g.t1_mono_ns));
+  // R18-A finding 2: one start hb per part-segment when its helper is live (spawn line), before that segment's tk-sample
+  const st = ev.filter((o) => o.kind === 'hb' && o.start === true); assert.equal(st.length, segs.length);
+  for (const g of segs) { const f = st.find((o) => o.parts[0].part === g.part && BigInt(o.t_mono_ns) >= BigInt(g.t0_mono_ns) && BigInt(o.t_mono_ns) <= BigInt(g.t1_mono_ns)); assert.ok(f, `start hb ${g.part}/${g.seg}`); assert.equal(f.parts[0].helper_live, true); assert.ok(ev.indexOf(f) < ev.indexOf(g)); }
+  assert.ok(segs.every((g) => 'witness_gaps' in g), 'R18-A finding 1: every tk-sample segment carries witness_gaps (null without a witness seam)');
 });
+test('R18-A finding 1: every witness-ring gap on the segments (pause line or not) is subtracted from the execution wall, unioned with the pause lines (no double count)', () => {
+  const seg = (t0, t1, seg, wg) => ({ kind: 'tk-sample', sample: 'segment', part: 'S01/0', seg, t0_mono_ns: String(t0), t1_mono_ns: String(t1), wal: true, wal_bytes: 1, mirror_wal_bytes: 1, vmhwm_kb: 1, ckpt_write: true, fsync_ns: [1], fsync_end_ns: ['105'], witness_gaps: wg });
+  // a 5 s freeze (no pause line) [150, 155] and a pause [300, 400] whose witness interval [302, 400] is also a ring gap [302, 400]
+  const ev = [{ kind: 'session', session: 1 }, { ...pauseLine(295n, 405n), witness_intervals: [['302', '400']] }, seg(100, 299, 0, [['150', '155']]), seg(299, 500, 1, [['302', '400']])];
+  const s = TK.samplesFromEvents(ev);
+  assert.equal(s.wall_ns, 400 - 5 - 98, 'both gaps once'); assert.equal(s.excluded.witness_gaps, 2); assert.equal(s.excluded.pause_hit_wall, true);
+  const only = TK.samplesFromEvents([seg(100, 299, 0, [['150', '155'], ['290', '310']])]); assert.equal(only.wall_ns, 199 - 5 - 9, 'clipped to the execution');
+  assert.deepEqual(TK.unionIv([[1n, 5n, 0, 1], [3n, 9n, 0, 1], [3n, 9n, 0, 2], [10n, 11n, 0, 1]]), [[1n, 9n, null, 1], [10n, 11n, null, 1], [3n, 9n, null, 2]]);
+});
+
 
 // ---------------- E-R18-3 (CoS 23:15 CET; CONTROL-RESULT-16 F-R16-1 / F-R16-2) ----------------
 const SEC = 1000000000n;
@@ -192,7 +206,7 @@ test('R17-A (CoS ruling R17; F-R17-2): a pause drops only the time-valued fsync 
   // per batch: the pause [150, 160] hits only the batch ending at 155 (its [153, 155]); the other two are kept
   const s = TK.samplesFromEvents([pauseLine(150n, 160n), seg(100, 199, 0, ['120', '155', '190']), seg(200, 299, 1), { kind: 'tk-sample', sample: 'replay', ns: 5, t0_mono_ns: '155', t1_mono_ns: '170' }]);
   assert.equal(s.review, false, 'a pause is not a measurement exclusion'); assert.deepEqual(s.fsync.map((x) => [x.ns, x.review]), [[1, false], [3, false], [1, false], [2, false], [3, false]]);
-  assert.deepEqual(s.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 1, pause_dropped_fsync: 1, pause_hit_wall: true, pause_wall_ms: 0 });
+  assert.deepEqual(s.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 1, pause_dropped_fsync: 1, pause_hit_wall: true, pause_wall_ms: 0, witness_gaps: 0 });
   assert.equal(s.wall_ns, 299 - 100 - 10, 'R17-C: the pause [150, 160] is subtracted from the execution wall'); assert.equal(s.pause_wall_ns, 10);
   assert.deepEqual(s.rss.map((x) => x.review), [false, false], 'rss kept (non-time row)'); assert.deepEqual(s.walSegs.map((x) => x.review), [false, false], 'wal_bytes kept');
   assert.deepEqual(s.replay.map((x) => x.review), [false], 'replay kept (non-time row, CoS ruling R17)');
@@ -203,7 +217,7 @@ test('R17-A (CoS ruling R17; F-R17-2): a pause drops only the time-valued fsync 
   // a review interval is still a measurement exclusion, counted as before
   const rv = TK.samplesFromEvents([{ kind: 'clock-gap', class: 'review', t_mono_ns: '150', mono_delta_ms: '0', seq: 3 }, seg(100, 199, 0, ['120', '155', '190'])]);
   assert.deepEqual(rv.fsync.map((x) => x.review), [true, true, true]); assert.equal(rv.excluded.fsync, 3); assert.equal(rv.review, true);
-  const none = TK.samplesFromEvents([seg(100, 199)]); assert.deepEqual(none.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 0, pause_dropped_fsync: 0, pause_hit_wall: false, pause_wall_ms: 0 }); assert.equal(none.wall_ns, 99);
+  const none = TK.samplesFromEvents([seg(100, 199)]); assert.deepEqual(none.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 0, pause_dropped_fsync: 0, pause_hit_wall: false, pause_wall_ms: 0, witness_gaps: 0 }); assert.equal(none.wall_ns, 99);
   // R17-C: a pause line with the witness's own intervals uses THOSE (not the wider supervisor tick interval [140, 160])
   const wl = { ...pauseLine(140n, 160n), witness_intervals: [['152', '158']] };
   assert.deepEqual(TK.pauseIntervals([wl]), [[152n, 158n, 7, 1]]);

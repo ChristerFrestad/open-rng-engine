@@ -129,6 +129,15 @@ export const pauseIntervals = (events) => { const tg = sessionTags(events); retu
   return [[BigInt(o.start_mono_ns), BigInt(o.end_mono_ns), o.seq, s]];
 }); };
 const sameS = (a, b) => a == null || b == null || a === b;
+// merge overlapping intervals per session (a pause line's witness interval and the same ring gap are one gap)
+export function unionIv(iv) {
+  const by = new Map(); for (const x of iv) { const k = x[3] ?? null; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
+  const out = [];
+  for (const [k, a] of by) { a.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)); let cur = null;
+    for (const [s, e] of a) { if (cur && s <= cur[1]) { if (e > cur[1]) cur[1] = e; } else { if (cur) out.push(cur); cur = [s, e, null, k]; } }
+    if (cur) out.push(cur); }
+  return out;
+}
 const pauseOverlapNs = (pv, t0, t1, s) => { let ns = 0n; for (const [a, b, , is] of pv) { if (!sameS(is, s)) continue; const lo = a > t0 ? a : t0, hi = b < t1 ? b : t1; if (hi > lo) ns += hi - lo; } return ns; };
 // F-R16-1: H is running time: every pause interval's overlap is subtracted from each part's exposure.
 export function partHours(events) { return exposureFromHb(hbRecords(events), pauseIntervals(events)); }
@@ -150,7 +159,7 @@ export function samplesFromEvents(events) {
   const segs = []; const reps = [];
   events.forEach((o, i) => { if (o.kind === 'tk-sample' && o.sample === 'segment') segs.push([o, tg[i]]); else if (o.kind === 'tk-sample' && o.sample === 'replay') reps.push([o, tg[i]]); });
   const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, pause_hit_wall: false, excluded_by: iv.map((x) => x[2]),
-    pause_wall_ns: 0, excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length, pause_dropped_fsync: 0, pause_hit_wall: false, pause_wall_ms: 0 } };
+    pause_wall_ns: 0, excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length, pause_dropped_fsync: 0, pause_hit_wall: false, pause_wall_ms: 0, witness_gaps: 0 } };
   const bySeg = new Map();
   for (const [g, sg] of segs) {
     const review = overlaps(iv, g.t0_mono_ns, g.t1_mono_ns, sg);
@@ -170,7 +179,11 @@ export function samplesFromEvents(events) {
   for (const [r, sr] of reps) { const rv = overlaps(iv, r.t0_mono_ns, r.t1_mono_ns, sr); if (rv) out.excluded.replay += 1; out.replay.push({ ns: r.ns, review: rv }); }
   if (segs.length) {
     const t0 = segs.reduce((a, [g]) => (BigInt(g.t0_mono_ns) < a ? BigInt(g.t0_mono_ns) : a), BigInt(segs[0][0].t0_mono_ns)); const t1 = BigInt(segs.at(-1)[0].t1_mono_ns);
-    const pz = pauseOverlapNs(pv, t0, t1, segs.at(-1)[1]); // R17-C: pause running time subtracted from the wall
+    // R18-A finding 1 (CoS 02:55 CET): the union of the pause lines' witness intervals and EVERY witness-ring gap the
+    // segments carry (witness_gaps, > 2.5 s, pause line or not), clipped to the execution, is subtracted from the wall.
+    const wg = segs.flatMap(([g, sg]) => (Array.isArray(g.witness_gaps) ? g.witness_gaps.map(([a, b]) => [BigInt(a), BigInt(b), null, sg]) : []));
+    const pz = pauseOverlapNs(unionIv([...pv, ...wg]), t0, t1, segs.at(-1)[1]); // R17-C: pause running time subtracted from the wall
+    out.witness_gaps = wg.length; out.excluded.witness_gaps = wg.length;
     out.wall_ns = Number(t1 - t0 - pz); out.pause_wall_ns = Number(pz); out.excluded.pause_wall_ms = Number(pz / 1000000n);
     out.pause_hit_wall = pz > 0n; out.excluded.pause_hit_wall = out.pause_hit_wall;
   }

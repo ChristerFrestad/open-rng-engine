@@ -13,10 +13,23 @@
 // a stall (witness 'no-tick'), not discounted. O-R17-4: the ring read is a retry-on-change snapshot (no torn pair), and
 // ageMs() is the liveness the worker heartbeat checks (dead witness = ALERT).
 import { Worker } from 'node:worker_threads';
+import { openSync, readSync, closeSync, constants as fsConstants } from 'node:fs';
 
 export const WITNESS_RULE = Object.freeze({ tick_ms: 1000, gap_ms: 2500, ring: 256, wait_ms: 2500, dead_ms: 10000 });
 const THREAD = new URL('./a25-8-witness-thread.mjs', import.meta.url);
 
+// R18-A finding 3 (CoS 02:55 CET): the /dev/kmsg sequence number of the last 'virtual machine fork' line (read-only,
+// O_RDONLY|O_NONBLOCK; null when unreadable). An indicator only.
+export const VM_FORK_LINE = /virtual machine fork/i;
+export function lastForkSeq(text) { let s = null; for (const l of String(text).split('\n')) { if (!VM_FORK_LINE.test(l)) continue; const m = /^\d+,(\d+),/.exec(l); if (m) s = Number(m[1]); } return s; }
+export function kmsgForkSeq({ path = '/dev/kmsg', io = { openSync, readSync, closeSync } } = {}) {
+  try {
+    const fd = io.openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK); const b = Buffer.alloc(8192); const out = [];
+    try { for (;;) { let n; try { n = io.readSync(fd, b, 0, b.length, null); } catch (e) { if (e.code === 'EAGAIN') break; if (e.code === 'EPIPE') continue; throw e; } if (!n) break; out.push(b.toString('utf8', 0, n)); } }
+    finally { io.closeSync(fd); }
+    return lastForkSeq(out.join('\n'));
+  } catch { return null; }
+}
 export function clipIntervals(intervals, a, b) {
   const out = []; for (const [s, e] of intervals) { const lo = s > a ? s : a, hi = e < b ? e : b; if (hi > lo) out.push([lo, hi]); }
   return out.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
@@ -58,6 +71,7 @@ export function startWitness({ tick_ms = WITNESS_RULE.tick_ms, gap_ms = WITNESS_
   // R17-C (CoS ruling R17-C, 01:05 CET): the witness's own gap intervals clipped to [a, b] (call after witness(a, b));
   // the pause line records them and the T-K pair wall subtracts them (not the supervisor tick interval).
   witness.within = (a, b) => clipIntervals(intervals(), BigInt(a), BigInt(b));
+  witness.forkSeq = () => kmsgForkSeq(); // R18-A finding 3: the supervisor's band check reads it (indicator, read-only)
   return { witness, intervals, alive: () => Atomics.load(I, 1) === 1, lastTickNs, ageMs: () => Number((now() - lastTickNs()) / 1000000n), stop: () => w.terminate() };
 }
 

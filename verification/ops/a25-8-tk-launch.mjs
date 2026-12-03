@@ -17,7 +17,7 @@
 //            node_modules into it as a REAL directory. start and run/resume refuse outside such a clone, before any key draw.
 //   watchdog the keyless boot trigger for T-K (decide() of a25-8-resume-watchdog.mjs, on the active execution + root lock);
 //            needs NO preload: it only decides and spawns the worker, whose command line carries the preload.
-import { peekWitness, WITNESS_RULE } from './a25-8-witness.mjs';
+import { peekWitness, WITNESS_RULE, lastForkSeq } from './a25-8-witness.mjs';
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync, statSync, appendFileSync, readSync, constants as fsConstants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -327,11 +327,20 @@ export function readKmsg({ path = '/dev/kmsg', io = { openSync, readSync, closeS
   return out.join('\n');
 }
 export function vmForkCount({ read = readKmsg } = {}) {
-  try { return { count: read().split('\n').filter((l) => VM_FORK_RE.test(l)).length, source: '/dev/kmsg' }; }
+  try { const t = read(); return { count: t.split('\n').filter((l) => VM_FORK_RE.test(l)).length, last_seq: lastForkSeq(t), source: '/dev/kmsg' }; } // R18-A finding 3: + last fork line's kmsg seq
   catch (e) { return { count: null, source: '/dev/kmsg', error: String(e.code ?? e.message) }; }
 }
 // O-R17-6 / CoS ruling R17: a logged indicator only (lines currently in the kernel ring; the ring can drop old lines).
-export const vmForkLine = (v) => `vm-fork: count=${v.count}${v.error ? ` error=${v.error}` : ''} source=${v.source} (named limit L-R16-1)`;
+export const vmForkLine = (v, base) => `vm-fork: count=${v.count}${v.error ? ` error=${v.error}` : ''} source=${v.source} (named limit L-R16-1)${v.last_seq !== undefined ? ` last_seq=${v.last_seq}` : ''}${base !== undefined ? ` delta_since_session_start=${forkDelta(v, base)}` : ''}`;
+// R18-A finding 3 (CoS 02:55 CET): fork lines since the last worker session start (its sessions.jsonl vm_fork): by kmsg
+// sequence number when both sides have one (a fork line newer than the session start's last one = at least 1), else by
+// count. An indicator only; null when unknown.
+export function forkDelta(v, base) {
+  if (!v || !base || v.count == null || base.count == null) return null;
+  if (v.last_seq != null && base.last_seq != null) return v.last_seq > base.last_seq ? Math.max(1, v.count - base.count) : 0;
+  return Math.max(0, v.count - base.count);
+}
+export function sessionStartFork(runDir) { try { const l = readFileSync(join(runDir, 'sessions.jsonl'), 'utf8').trim().split('\n').filter(Boolean).at(-1); return l ? JSON.parse(l).vm_fork ?? null : null; } catch { return null; } }
 
 // E-R18-2 (d): one status line for the hourly routine from <run-dir>/pause-summary.json (written by the worker heartbeat), or null.
 export function pauseSummaryLine(runDir) {
@@ -415,7 +424,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       out(r);
       process.stdout.write(`watchdog: why=${r.why} act=${r.act}${r.dryRun ? ' (dry-run)' : ''}: ${r.explain}\n`);
       { const ps = pauseSummaryLine(o.runDir); if (ps) process.stdout.write(`${ps}\n`); if (ps && / witness=DEAD$/.test(ps)) { process.stdout.write('ALERT: the VM-pause witness thread is dead (no tick for > 10 s); every pause is now a stall (R17, O-R17-4)\n'); process.exitCode = 2; } }
-      process.stdout.write(`${vmForkLine(vmForkCount())}\n`); // E-R18-3 (5)
+      process.stdout.write(`${vmForkLine(vmForkCount(), sessionStartFork(o.runDir) ?? undefined)}\n`); // E-R18-3 (5); R18-A finding 3
       if (r.alert) { process.stdout.write(`ALERT: ${r.alert}\n`); process.exitCode = 2; }
     } catch (e) { process.stdout.write(`ALERT: watchdog could not decide: ${e.message}\n`); process.exitCode = 3; }
   } else done(work(o));

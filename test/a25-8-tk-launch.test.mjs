@@ -389,7 +389,7 @@ test('E-R18-2: ok/stop lines carry the pause summary; pause-summary.json is cumu
   writeFileSync(join(rd, 'pause-summary.json'), readFileSync(join(d, 'pause-summary.json')));
   const r = spawnSync(process.execPath, [join(process.cwd(), 'verification/ops/a25-8-tk-launch.mjs'), 'watchdog', '--run-dir', rd, '--cpus', '2-7'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`); assert.match(r.stdout, /^watchdog: why=tk-done act=false/m); assert.match(r.stdout, /^pause-summary: pauses=4 total_s=248 fraction=0\.\d+ longest_s=100 /m);
-  assert.match(r.stdout, /^vm-fork: count=(\d+|null)( error=\S+)? source=\/dev\/kmsg \(named limit L-R16-1\)$/m, 'E-R18-3 (5): the status output carries the vm-fork count');
+  assert.match(r.stdout, /^vm-fork: count=(\d+|null)( error=\S+)? source=\/dev\/kmsg \(named limit L-R16-1\)( last_seq=(\d+|null))?$/m, 'E-R18-3 (5): the status output carries the vm-fork count');
 });
 
 // E-R18-3 (5) (CoS 23:15 CET; L-R16-1 named limit): 'virtual machine fork' kernel lines counted read-only at each worker
@@ -403,7 +403,7 @@ test('E-R18-3 (5): the vm-fork count is read-only (O_RDONLY|O_NONBLOCK, no write
   const { constants: C } = await import('node:fs');
   assert.equal(calls[0][2], C.O_RDONLY | C.O_NONBLOCK, 'opened read-only, non-blocking'); assert.equal(calls[0][2] & (C.O_WRONLY | C.O_RDWR | C.O_CREAT | C.O_TRUNC | C.O_APPEND), 0);
   assert.deepEqual(calls.at(-1), ['close', 42]); assert.ok(calls.every((c) => ['open', 'read', 'close'].includes(c[0])));
-  assert.deepEqual(L.vmForkCount({ read: () => txt }), { count: 2, source: '/dev/kmsg' });
+  assert.deepEqual(L.vmForkCount({ read: () => txt }), { count: 2, last_seq: 3, source: '/dev/kmsg' }); // R18-A finding 3: + last fork seq
   assert.deepEqual(L.vmForkCount({ read: () => { const e = new Error('x'); e.code = 'EACCES'; throw e; } }), { count: null, source: '/dev/kmsg', error: 'EACCES' });
   assert.equal(L.vmForkLine({ count: 2, source: '/dev/kmsg' }), 'vm-fork: count=2 source=/dev/kmsg (named limit L-R16-1)');
   // the real kernel log: reading it twice changes nothing it can see (a count, never a write), and the count never goes down
@@ -450,4 +450,15 @@ test('O-R17-4: a witness older than dead_ms on a normal heartbeat tick = ALERT w
   writeFileSync(join(rd, 'pause-summary.json'), JSON.stringify({ count: 0, total_s: 0, fraction: 0, longest_s: 0, elapsed_ms: 1000, updated_iso: 'W', witness_dead: true }));
   const r = spawnSync(process.execPath, [join(process.cwd(), 'verification/ops/a25-8-tk-launch.mjs'), 'watchdog', '--run-dir', rd, '--cpus', '2-7'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
   assert.equal(r.status, 2, `${r.stdout}${r.stderr}`); assert.match(r.stdout, / witness=DEAD$/m); assert.match(r.stdout, /^ALERT: the VM-pause witness thread is dead/m);
+});
+
+test('R18-A finding 3: the vm-fork indicator records the kmsg seq of the last fork line; the watchdog prints the delta since the session start', () => {
+  const t = ['6,10,1,-;random: crng reseeded due to virtual machine fork', '6,11,2,-;eth0', '6,17,3,-;random: crng reseeded due to virtual machine fork'].join('\n');
+  const v = L.vmForkCount({ read: () => t }); assert.deepEqual(v, { count: 2, last_seq: 17, source: '/dev/kmsg' });
+  assert.equal(L.forkDelta(v, { count: 2, last_seq: 17 }), 0); assert.equal(L.forkDelta(v, { count: 1, last_seq: 10 }), 1);
+  assert.equal(L.forkDelta({ count: 2, last_seq: 30 }, { count: 2, last_seq: 17 }), 1, 'ring rotated: a newer fork line still counts');
+  assert.equal(L.forkDelta(v, null), null); assert.equal(L.forkDelta({ count: 3 }, { count: 1 }), 2);
+  assert.equal(L.vmForkLine(v, { count: 1, last_seq: 10 }), 'vm-fork: count=2 source=/dev/kmsg (named limit L-R16-1) last_seq=17 delta_since_session_start=1');
+  const d = mkdtempSync(join(SCR, 'vf-')); writeFileSync(join(d, 'sessions.jsonl'), `${JSON.stringify({ vm_fork: { count: 1, last_seq: 3 } })}\n${JSON.stringify({ vm_fork: { count: 2, last_seq: 17 } })}\n`);
+  assert.deepEqual(L.sessionStartFork(d), { count: 2, last_seq: 17 }); assert.equal(L.sessionStartFork(join(d, 'none')), null);
 });

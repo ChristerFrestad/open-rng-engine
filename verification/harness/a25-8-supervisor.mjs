@@ -656,6 +656,7 @@ function replaySegment(ctx, p, seg) {
 async function schedule(ctx, parts) {
   const { plan, emit, mono, seams } = ctx;
   let lastMono = mono(), lastWall = seams.wallMs(), lastHb = lastMono;
+  { const fs = seams.pauseWitness && typeof seams.pauseWitness.forkSeq === 'function' ? seams.pauseWitness.forkSeq : null; ctx.forkSeq0 = fs ? fs() : undefined; } // R18-A finding 3 baseline
   const pending = parts.filter((p) => p.status !== 'committed-all');
   for (const p of parts) if (p.status === 'committed-all') { try { finishPart(ctx, p); } catch (e) { onPartError(ctx, p, e); } }
   const running = new Set();
@@ -729,11 +730,14 @@ async function runPart(ctx, p) {
 // written while the part is still live, so exposureFromHb counts the running time after the last periodic hb (it was
 // lost: up to hb_interval_s per segment). final: true; no 'hb' hook (the injection offsets on the hb hook are unchanged);
 // the periodic hb cadence is unchanged.
-function writeFinalHb(ctx, p, m) {
+function writeFinalHb(ctx, p, m) { writePartHb(ctx, p, m, 'final'); }
+// R18-A finding 2 (CoS 02:55 CET): the same one-part hb with start: true when a T-K part-segment's helper becomes live (its
+// spawn line); with the R17-D final hb the counted exposure spans the segment's whole live time.
+function writePartHb(ctx, p, m, flag) {
   const l = ctx.live.get(p.key);
   const parts = [{ part: p.key, helper_live: !!l, seg: p.segsDone, k: p.k, gen: p.gen, wal: l && l.wal && l.wal.batch > 0 ? { seg: l.seg, batch: l.wal.batch - 1, tag: l.wal.prevTag.toString('hex') } : null }];
   const r = ctx.seams.rss();
-  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), t_wall_ms: ctx.seams.wallMs(), oom_kill_count: oomCount(ctx.seams), parts, final: true, ...hbGuardFields(true, r.vmhwm_kb) });
+  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), t_wall_ms: ctx.seams.wallMs(), oom_kill_count: oomCount(ctx.seams), parts, [flag]: true, ...hbGuardFields(true, r.vmhwm_kb) });
 }
 function writeHb(ctx, m) {
   const parts = [];
@@ -762,7 +766,15 @@ export function classifyTick(ctx, dm, dw, m, w = ctx.seams.wallMs()) {
   if (dm < 0n) { holdRun(ctx, 'clock-mono-back', { mono_delta_ns: String(dm) }); killLive(ctx); return 'mono-back'; } // case 1 (C2; M-A8-169)
   const SINGLE = BigInt(PAUSE_RULE.single_cap_s) * NS;
   if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2 / E-R18-3: before case 2/4
-    const wallOk = Math.abs(Number(dw) - Number(dm / 1000000n)) <= PAUSE_RULE.band_wall_tol_ms; // O-R17-5
+    let wallOk = Math.abs(Number(dw) - Number(dm / 1000000n)) <= PAUSE_RULE.band_wall_tol_ms; // O-R17-5
+    // R18-A finding 3 (CoS 02:55 CET): a VM fork inside a pause >= G moves the wall clock past the monotonic one; a wall
+    // EXCESS explained by a new kmsg fork line (sequence number above the last one seen) is tolerated and logged.
+    ctx.forkTolerated = false;
+    const fs = ctx.seams.pauseWitness && typeof ctx.seams.pauseWitness.forkSeq === 'function' ? ctx.seams.pauseWitness.forkSeq : null;
+    if (!wallOk && dm >= G && Number(dw) > Number(dm / 1000000n) && fs) {
+      const s = fs(); if (s != null && ctx.forkSeq0 !== undefined && (ctx.forkSeq0 === null || s > ctx.forkSeq0)) { wallOk = true; ctx.forkTolerated = { fork_seq: s, prev_fork_seq: ctx.forkSeq0 }; }
+      if (s != null) ctx.forkSeq0 = s;
+    }
     const pz = pauseTick(ctx, dm, dw, m, w, dm <= SINGLE && (dm < G || wallOk));
     if (pz.kind === 'pause' && dm >= G && dm <= SINGLE && wallOk) { evaluateTimeouts(ctx, m, W); return 'pause-band'; } // E-R18-3 (3): auto-extended, no review
   }
@@ -805,7 +817,7 @@ export function pauseTick(ctx, dm, dw, m, w, extend) {
   const wiv = typeof wf.within === 'function' ? wf.within(m - dm, m).map(([s, e]) => [String(s), String(e)]) : null; // R17-C
   const o = ctx.emit({ kind: 'pause', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs,
     start_wall_ms: w - dw, end_wall_ms: w, wall_gap_ms: dw, t_wall_ms: w, parts, extended: extend ? parts : [], cum_pause_ms: cum, run_wall_ms: runWall, cap,
-    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit, witness_intervals: wiv, wall_agrees: Math.abs(Number(dw) - gapMs) <= PAUSE_RULE.band_wall_tol_ms });
+    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit, witness_intervals: wiv, wall_agrees: Math.abs(Number(dw) - gapMs) <= PAUSE_RULE.band_wall_tol_ms, ...(ctx.forkTolerated ? { fork_tolerated: ctx.forkTolerated } : {}) });
   ps.cum_ms = cum;
   if (extend) for (const l of ctx.live.values()) { const t = l.lastMono + dm; l.lastMono = t < m ? t : m; }
   if (cap && extend) setHfr(ctx, [o.seq]);
@@ -945,6 +957,7 @@ function spawnSegment(ctx, p, seg, c) {
             // e1 E5 (a): a continuation's H must match the crashed attempt's H (src_before and manifest): else 97.
             if (prevSpawn && prevSpawn.seg === seg && (prevSpawn.src_before !== H.src_before || prevSpawn.manifest_sha256 !== (hx.manifest_sha256 ?? null))) { const e = new CkptError(EXIT_A25_8_BINDING, 'continuation H differs from the prefix H (e1 E5 a)'); fail(e.message); l.bindErr = e; break; }
             emit({ kind: 'spawn', stream: p.s.id, part: p.j, seg, session: ctx.session, spawn: spawnIdx, from_c: c, calls, token, src_before: H.src_before, manifest_sha256: hx.manifest_sha256 ?? null, pid: child.pid });
+            if (plan.tk) writePartHb(ctx, p, mono(), 'start'); // R18-A finding 2: the running time before the first periodic hb is counted
             continue;
           }
           if (f.type === FRAME.D) {
@@ -1007,7 +1020,9 @@ function spawnSegment(ctx, p, seg, c) {
           ctx.metrics.seg.push(sm);
           // T-K samples (only in T-K plans): one MACed EVENTS line per committed segment with its fdatasync latencies.
           // Exclusion is per segment: a segment whose [t0, t1] overlaps a review tick interval is excluded (B-8).
-          if (plan.tk) emit({ kind: 'tk-sample', sample: 'segment', ...sm, fsync_ns: fsyncSamples.slice(), fsync_end_ns: fsyncEnds.slice() });
+          // R18-A finding 1 (CoS 02:55 CET): every witness-ring gap (> 2.5 s) inside the segment, pause line or not
+          const pw = seams.pauseWitness; const wg = pw && typeof pw.within === 'function' ? pw.within(t0, t1).map(([a, b]) => [String(a), String(b)]) : null;
+          if (plan.tk) emit({ kind: 'tk-sample', sample: 'segment', ...sm, fsync_ns: fsyncSamples.slice(), fsync_end_ns: fsyncEnds.slice(), witness_gaps: wg });
           if (plan.tk) writeFinalHb(ctx, p, t1); // R17-D: the partial final minute of the part's running time is counted
           return done('ok');
         } catch (e) { onPartError(ctx, p, e); return done('hold'); }
