@@ -47,7 +47,7 @@ test('R17-B: witness() first waits (bounded) for a witness tick at or after the 
     assert.ok(w.lastTickNs() >= b); assert.ok(w.ageMs() < 1000);
   } finally { await w.stop(); }
   const slow = startWitness({ tick_ms: 60000, wait_ms: 300 });
-  try { await sleep(50); const b = process.hrtime.bigint(); const t0 = Date.now(); assert.equal(slow.witness(b - 1000n * MS, b), null, 'no tick after b within 300 ms'); assert.ok(Date.now() - t0 < 1500, 'bounded'); }
+  try { for (let i = 0; i < 500 && slow.lastTickNs() === 0n; i++) await sleep(10); assert.ok(slow.lastTickNs() > 0n, 'the slow witness thread started (its start time is published)'); await sleep(20); const b = process.hrtime.bigint(); /* R22: b after the thread's published start time (was a 50 ms race under load) */ const t0 = Date.now(); assert.equal(slow.witness(b - 1000n * MS, b), null, 'no tick after b within 300 ms'); assert.ok(Date.now() - t0 < 1500, 'bounded'); }
   finally { await slow.stop(); }
 });
 test('R17-B real freeze: SIGSTOP/SIGCONT of the WHOLE process (real witness + real pauseTick): every freeze is a pause, extended, none a stall', async () => {
