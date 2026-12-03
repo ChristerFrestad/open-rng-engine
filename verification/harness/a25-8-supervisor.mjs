@@ -725,6 +725,16 @@ async function runPart(ctx, p) {
   finishPart(ctx, p);
 }
 
+// CoS ruling R17-D (2026-12-03 01:30 CET): in T-K plans every committed segment ends with a final hb line for its part,
+// written while the part is still live, so exposureFromHb counts the running time after the last periodic hb (it was
+// lost: up to hb_interval_s per segment). final: true; no 'hb' hook (the injection offsets on the hb hook are unchanged);
+// the periodic hb cadence is unchanged.
+function writeFinalHb(ctx, p, m) {
+  const l = ctx.live.get(p.key);
+  const parts = [{ part: p.key, helper_live: !!l, seg: p.segsDone, k: p.k, gen: p.gen, wal: l && l.wal && l.wal.batch > 0 ? { seg: l.seg, batch: l.wal.batch - 1, tag: l.wal.prevTag.toString('hex') } : null }];
+  const r = ctx.seams.rss();
+  ctx.emit({ kind: 'hb', session: ctx.session, t_mono_ns: String(m), t_wall_ms: ctx.seams.wallMs(), oom_kill_count: oomCount(ctx.seams), parts, final: true, ...hbGuardFields(true, r.vmhwm_kb) });
+}
 function writeHb(ctx, m) {
   const parts = [];
   for (const p of ctx.parts.values()) if (p.status === 'running' || ctx.live.has(p.key)) {
@@ -998,6 +1008,7 @@ function spawnSegment(ctx, p, seg, c) {
           // T-K samples (only in T-K plans): one MACed EVENTS line per committed segment with its fdatasync latencies.
           // Exclusion is per segment: a segment whose [t0, t1] overlaps a review tick interval is excluded (B-8).
           if (plan.tk) emit({ kind: 'tk-sample', sample: 'segment', ...sm, fsync_ns: fsyncSamples.slice(), fsync_end_ns: fsyncEnds.slice() });
+          if (plan.tk) writeFinalHb(ctx, p, t1); // R17-D: the partial final minute of the part's running time is counted
           return done('ok');
         } catch (e) { onPartError(ctx, p, e); return done('hold'); }
       }

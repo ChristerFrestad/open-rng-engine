@@ -154,6 +154,14 @@ test('T-K samples from a real supervisor run (fake helper): one tk-sample per co
   const batches = plan.streams[0].segs.flat().reduce((a, g) => a + Math.ceil(g / 32), 0);
   assert.equal(s.fsync.length, batches); assert.equal(s.walSegs.filter((x) => x.consecutive).length, 2);
   assert.ok(TK.partHours(ev) >= 0);
+  // R17-D: one final hb per committed segment (its part only, helper live, t_mono_ns = the segment's t1), after its tk-sample
+  const fin = ev.filter((o) => o.kind === 'hb' && o.final === true); const segs = ev.filter((o) => o.kind === 'tk-sample' && o.sample === 'segment');
+  assert.equal(fin.length, segs.length);
+  for (const g of segs) { const f = fin.find((o) => o.parts[0].part === g.part && o.t_mono_ns === g.t1_mono_ns); assert.ok(f, `final hb for ${g.part} seg ${g.seg}`); assert.equal(f.parts.length, 1); assert.equal(f.parts[0].helper_live, true); assert.ok(ev.indexOf(f) > ev.indexOf(g)); }
+  // the counted exposure now reaches each part's last segment end (the tail after the last periodic hb is counted)
+  const noFin = ev.filter((o) => !(o.kind === 'hb' && o.final === true));
+  assert.ok(TK.partHours(ev) > TK.partHours(noFin), `${TK.partHours(ev)} > ${TK.partHours(noFin)}`);
+  const recs = TK.hbRecords(ev); for (const g of segs.filter((x) => x.seg === 2)) assert.equal(recs.filter((h) => h.part === g.part).at(-1).t_mono_ns, BigInt(g.t1_mono_ns));
 });
 
 // ---------------- E-R18-3 (CoS 23:15 CET; CONTROL-RESULT-16 F-R16-1 / F-R16-2) ----------------
