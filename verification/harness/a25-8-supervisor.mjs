@@ -46,7 +46,11 @@ export const M1_MARGIN_S = 2 * 60 + 30;
 // host pause fraction was 34.8 %), set HOLD-FOR-REVIEW (never silent). A pause is
 // not a 'finding' (never counts against the start-gate finding budget). Kept OUT of TIMING: TIMING is pinned in the
 // plan and its digest, which this ruling leaves unchanged.
-export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.50, cum_min_run_wall_s: 36000, witness_frac: 0.5 });
+export const PAUSE_RULE = Object.freeze({ tick_gap_s: 30, single_cap_s: 3600, cum_frac: 0.50, cum_min_run_wall_s: 36000, witness_frac: 0.5, band_wall_tol_ms: 5000 });
+// R17 lower finding (O-R17-5, CoS ruling R17): a 600-3600 s band gap is auto-extended only when the wall clock moved with
+// the monotonic one (|wall gap - mono gap| <= band_wall_tol_ms, as a real VM pause does, DIAG-R17); otherwise case 2 review.
+// R17-B: pauseWitness(a, b) may return null = the witness did not tick after the gap end within its bounded wait: a
+// stall (witness 'no-tick'), not discounted.
 // E-R18-3 (CoS 23:15 CET): (3) a single VM pause of G..single_cap_s (600-3600 s) is auto-extended and logged (pause line
 // review_band: true), not a review; only > single_cap_s goes to e5.4 case 2 (review). (4) a tick gap is a VM pause only
 // when the seams.pauseWitness 1 s heartbeat thread saw a gap covering >= witness_frac of it; otherwise it is a 'stall'
@@ -748,8 +752,9 @@ export function classifyTick(ctx, dm, dw, m, w = ctx.seams.wallMs()) {
   if (dm < 0n) { holdRun(ctx, 'clock-mono-back', { mono_delta_ns: String(dm) }); killLive(ctx); return 'mono-back'; } // case 1 (C2; M-A8-169)
   const SINGLE = BigInt(PAUSE_RULE.single_cap_s) * NS;
   if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2 / E-R18-3: before case 2/4
-    const pz = pauseTick(ctx, dm, dw, m, w, dm <= SINGLE);
-    if (pz.kind === 'pause' && dm >= G && dm <= SINGLE) { evaluateTimeouts(ctx, m, W); return 'pause-band'; } // E-R18-3 (3): auto-extended, no review
+    const wallOk = Math.abs(Number(dw) - Number(dm / 1000000n)) <= PAUSE_RULE.band_wall_tol_ms; // O-R17-5
+    const pz = pauseTick(ctx, dm, dw, m, w, dm <= SINGLE && (dm < G || wallOk));
+    if (pz.kind === 'pause' && dm >= G && dm <= SINGLE && wallOk) { evaluateTimeouts(ctx, m, W); return 'pause-band'; } // E-R18-3 (3): auto-extended, no review
   }
   if (dm >= G) { // case 2: review. Log before act (SEC-PAUSE-4), then re-arm, no timeout evaluation on this tick.
     const g = gapLine('review');
@@ -778,7 +783,7 @@ export function pauseTick(ctx, dm, dw, m, w, extend) {
   const vm = typeof wit === 'number' && wit >= PAUSE_RULE.witness_frac * gapMs;
   if (!vm) {
     const o = ctx.emit({ kind: 'stall', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs, start_wall_ms: w - dw, end_wall_ms: w,
-      wall_gap_ms: dw, t_wall_ms: w, witness_gap_ms: wit, witness: wf ? 'no-matching-gap' : 'no-witness', parts: [...ctx.live.keys()] });
+      wall_gap_ms: dw, t_wall_ms: w, witness_gap_ms: wit, witness: !wf ? 'no-witness' : wit === null ? 'no-tick' : 'no-matching-gap', parts: [...ctx.live.keys()] });
     return { ...o, kind: 'stall' };
   }
   const ps = ctx.pause ?? (ctx.pause = { cum_ms: 0, run_start_wall_ms: null });
@@ -789,7 +794,7 @@ export function pauseTick(ctx, dm, dw, m, w, extend) {
   const parts = [...ctx.live.keys()];
   const o = ctx.emit({ kind: 'pause', session: ctx.session, start_mono_ns: String(m - dm), end_mono_ns: String(m), gap_ms: gapMs,
     start_wall_ms: w - dw, end_wall_ms: w, wall_gap_ms: dw, t_wall_ms: w, parts, extended: extend ? parts : [], cum_pause_ms: cum, run_wall_ms: runWall, cap,
-    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit });
+    review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit, wall_agrees: Math.abs(Number(dw) - gapMs) <= PAUSE_RULE.band_wall_tol_ms });
   ps.cum_ms = cum;
   if (extend) for (const l of ctx.live.values()) { const t = l.lastMono + dm; l.lastMono = t < m ? t : m; }
   if (cap && extend) setHfr(ctx, [o.seq]);
@@ -885,7 +890,7 @@ function spawnSegment(ctx, p, seg, c) {
   let H = null, T = null, voidWhy = null, count = 0, lostStaged = 0;
   const hx = ctx.helperExpect;
   const fail = (why) => { if (!voidWhy) voidWhy = why; };
-  const fsyncSamples = [];
+  const fsyncSamples = []; const fsyncEnds = []; // R17-A: per-batch end time, so a pause excludes only the batch it hit
   let finalPending = false;
   const batchSize = () => (wal ? wal.expectCount : Math.min(B, segLen - (count - sFill / p.s.outcome_bytes)));
   const commitBatch = () => {
@@ -896,7 +901,7 @@ function spawnSegment(ctx, p, seg, c) {
     if (wal) {
       let tf = 0n;
       const wio = { appendLocal: walIo.appendLocal, appendMirror: walIo.appendMirror,
-        syncLocal: () => { tf = mono(); walIo.syncLocal(); }, syncMirror: () => { walIo.syncMirror(); fsyncSamples.push(String(mono() - tf)); },
+        syncLocal: () => { tf = mono(); walIo.syncLocal(); }, syncMirror: () => { walIo.syncMirror(); const te = mono(); fsyncSamples.push(String(te - tf)); fsyncEnds.push(String(te)); },
         ingest: (h, b) => p.ingest(vals, b),
         // WAL injection points onto the closed I4 hook set: between append and fsync, and between fsync and ingest.
         hook: (pt, h) => { if (pt === 'before-fsync') ctx.hook('before-fsync', { part: p.key, seg, batch: h.batch }); else if (pt === 'before-ingest') ctx.hook('after-fsync', { part: p.key, seg, batch: h.batch }); } };
@@ -991,7 +996,7 @@ function spawnSegment(ctx, p, seg, c) {
           ctx.metrics.seg.push(sm);
           // T-K samples (only in T-K plans): one MACed EVENTS line per committed segment with its fdatasync latencies.
           // Exclusion is per segment: a segment whose [t0, t1] overlaps a review tick interval is excluded (B-8).
-          if (plan.tk) emit({ kind: 'tk-sample', sample: 'segment', ...sm, fsync_ns: fsyncSamples.slice() });
+          if (plan.tk) emit({ kind: 'tk-sample', sample: 'segment', ...sm, fsync_ns: fsyncSamples.slice(), fsync_end_ns: fsyncEnds.slice() });
           return done('ok');
         } catch (e) { onPartError(ctx, p, e); return done('hold'); }
       }

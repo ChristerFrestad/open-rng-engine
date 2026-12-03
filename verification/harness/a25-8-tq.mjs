@@ -79,7 +79,7 @@ export function tqTrigger(input) {
 // Exposure from MACed hb lines (e5 J4): part-hours of generation = sum over parts of wall time with a live helper.
 // hb lines: [{ part, t_mono_ns: bigint, boot_id, helper_live: bool }] in log order, MAC already verified by the caller.
 // E-R18-3 (1) (CoS 23:15 CET; CONTROL-RESULT-16 F-R16-1): pauses = recorded VM pause intervals [[start_ns, end_ns]] (bigint,
-// same boot's monotonic clock); each interval's overlap with an hb-to-hb delta is subtracted, so H is running time. No
+// same boot's monotonic clock; R17 O-R17-3: an optional 4th element = the session, matched against hb.session); each interval's overlap with an hb-to-hb delta is subtracted, so H is running time. No
 // pauses = the old sum.
 export function exposureFromHb(hbs, pauses = []) {
   const last = new Map(); let ns = 0n;
@@ -87,7 +87,7 @@ export function exposureFromHb(hbs, pauses = []) {
     const prev = last.get(h.part);
     if (prev && prev.helper_live && h.helper_live && h.t_mono_ns > prev.t_mono_ns && h.boot_id === prev.boot_id) {
       let d = h.t_mono_ns - prev.t_mono_ns;
-      for (const [a, b] of pauses) { const lo = a > prev.t_mono_ns ? a : prev.t_mono_ns, hi = b < h.t_mono_ns ? b : h.t_mono_ns; if (hi > lo) d -= hi - lo; }
+      for (const [a, b, , ps] of pauses) { if (ps != null && h.session != null && ps !== h.session) continue; const lo = a > prev.t_mono_ns ? a : prev.t_mono_ns, hi = b < h.t_mono_ns ? b : h.t_mono_ns; if (hi > lo) d -= hi - lo; }
       ns += d > 0n ? d : 0n;
     }
     last.set(h.part, h);

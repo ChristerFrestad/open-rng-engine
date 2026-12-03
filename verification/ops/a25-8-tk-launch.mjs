@@ -17,6 +17,7 @@
 //            node_modules into it as a REAL directory. start and run/resume refuse outside such a clone, before any key draw.
 //   watchdog the keyless boot trigger for T-K (decide() of a25-8-resume-watchdog.mjs, on the active execution + root lock);
 //            needs NO preload: it only decides and spawns the worker, whose command line carries the preload.
+import { peekWitness, WITNESS_RULE } from './a25-8-witness.mjs';
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, openSync, closeSync, fsyncSync, renameSync, rmSync, lstatSync, cpSync, statSync, appendFileSync, readSync, constants as fsConstants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -141,17 +142,17 @@ const P = (root) => ({
 // copy kept). Cheap: one timer, no child, ~1.5 KB/hour when healthy. Advisory evidence only (never read by the run).
 export const HB_RULE = Object.freeze({ intervalMs: 1000, gapMs: 2500, okEveryMs: 60_000, maxBytes: 1 << 20 });
 export function startHeartbeat(file, { intervalMs = HB_RULE.intervalMs, gapMs = HB_RULE.gapMs, okEveryMs = HB_RULE.okEveryMs, maxBytes = HB_RULE.maxBytes,
-  mono = () => Number(process.hrtime.bigint() / 1000000n), wall = () => new Date().toISOString() } = {}) {
+  mono = () => Number(process.hrtime.bigint() / 1000000n), wall = () => new Date().toISOString(), witnessAge = () => peekWitness()?.ageMs() ?? null, deadMs = WITNESS_RULE.dead_ms } = {}) {
   // E-R18-2 (d): pause summary (count, total s, fraction of the elapsed monotonic time, longest), cumulative across worker
   // sessions through <file dir>/pause-summary.json; on every ok line and at stop. Advisory, for the hourly routine.
   const sumFile = join(dirname(file), 'pause-summary.json');
   let base = { count: 0, total_ms: 0, longest_ms: 0, elapsed_ms: 0 };
   try { const b = JSON.parse(readFileSync(sumFile, 'utf8')); if ([b.count, b.total_ms, b.longest_ms, b.elapsed_ms].every(Number.isFinite)) base = b; } catch { /* first session */ }
   let last = mono(), lastOk = last, ticks = 0, maxGap = 0;
-  const t0 = last; let pc = 0, pt = 0, pl = 0;
+  const t0 = last; let pc = 0, pt = 0, pl = 0; let witDead = false;
   const summary = () => {
     const elapsed = base.elapsed_ms + (last - t0), total = base.total_ms + pt;
-    return { count: base.count + pc, total_ms: total, total_s: Math.round(total / 10) / 100, longest_ms: Math.max(base.longest_ms, pl), longest_s: Math.round(Math.max(base.longest_ms, pl) / 10) / 100, elapsed_ms: elapsed, fraction: elapsed > 0 ? Math.round((total / elapsed) * 10000) / 10000 : 0 };
+    return { count: base.count + pc, total_ms: total, total_s: Math.round(total / 10) / 100, longest_ms: Math.max(base.longest_ms, pl), longest_s: Math.round(Math.max(base.longest_ms, pl) / 10) / 100, witness_dead: witDead, elapsed_ms: elapsed, fraction: elapsed > 0 ? Math.round((total / elapsed) * 10000) / 10000 : 0 };
   };
   const saveSummary = () => { try { const s = summary(); writeFileSync(`${sumFile}.tmp`, JSON.stringify({ ...s, updated_iso: wall() })); renameSync(`${sumFile}.tmp`, sumFile); return s; } catch { return summary(); } };
   const line = (s) => {
@@ -165,6 +166,9 @@ export function startHeartbeat(file, { intervalMs = HB_RULE.intervalMs, gapMs = 
   const iv = setInterval(() => {
     const now = mono(); const gap = now - last; last = now; ticks += 1; if (gap > maxGap) maxGap = gap;
     if (gap > gapMs) { pc += 1; pt += gap; if (gap > pl) pl = gap; line(`GAP gap_ms=${gap}`); }
+    // R17 lower finding (O-R17-4, CoS ruling R17): dead witness = ALERT. Checked only on a normal heartbeat tick (after a
+    // freeze the witness may tick a moment later than this thread), latched until the witness ticks again.
+    else { const age = witnessAge(); if (age != null && age > deadMs) { if (!witDead) { witDead = true; line(`ALERT witness-dead age_ms=${age}`); saveSummary(); } } else if (witDead && age != null) { witDead = false; line(`witness-recovered age_ms=${age}`); saveSummary(); } }
     if (now - lastOk >= okEveryMs) { const s = saveSummary(); line(`ok ticks=${ticks} max_gap_ms=${maxGap} pauses=${s.count} pause_total_s=${s.total_s} pause_frac=${s.fraction} pause_longest_s=${s.longest_s}`); lastOk = now; ticks = 0; maxGap = 0; }
   }, intervalMs);
   iv.unref?.();
@@ -291,7 +295,7 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {} }
     catch (e) { setState({ status: 'hold', why: String(e.message) }); throw e; }
     const out = { status: r.status, why: r.why ?? null, H: r.H, extra_rounds: r.extra_rounds ?? null, report: r.report ?? null, count: (r.count ?? []).map((c) => ({ run_id: c.run_id, ord: c.ord, events_sha256: c.events_sha256, composition_sha256: c.composition_sha256, kind: c.kind, entry: c.entry, excluded: c.excluded ?? null })) };
     writeAtomic(p.result, canonicalJson(out));
-    setState({ status: r.status === 'COUNT-DONE' ? 'done' : 'hold', why: r.why ?? null });
+    setState({ status: r.status === 'COUNT-DONE' ? 'done' : r.status === 'HOLD-FOR-REVIEW' ? 'hold-for-review' : 'hold', why: r.why ?? null }); // R17-A: the re-run budget goes to review
     return out;
   } finally { hb.stop(); lk.unlock?.(); }
 }
@@ -326,13 +330,14 @@ export function vmForkCount({ read = readKmsg } = {}) {
   try { return { count: read().split('\n').filter((l) => VM_FORK_RE.test(l)).length, source: '/dev/kmsg' }; }
   catch (e) { return { count: null, source: '/dev/kmsg', error: String(e.code ?? e.message) }; }
 }
+// O-R17-6 / CoS ruling R17: a logged indicator only (lines currently in the kernel ring; the ring can drop old lines).
 export const vmForkLine = (v) => `vm-fork: count=${v.count}${v.error ? ` error=${v.error}` : ''} source=${v.source} (named limit L-R16-1)`;
 
 // E-R18-2 (d): one status line for the hourly routine from <run-dir>/pause-summary.json (written by the worker heartbeat), or null.
 export function pauseSummaryLine(runDir) {
   try {
     const b = JSON.parse(readFileSync(join(runDir, 'pause-summary.json'), 'utf8'));
-    return `pause-summary: pauses=${b.count} total_s=${b.total_s} fraction=${b.fraction} longest_s=${b.longest_s} elapsed_s=${Math.round(b.elapsed_ms / 1000)} updated=${b.updated_iso}`;
+    return `pause-summary: pauses=${b.count} total_s=${b.total_s} fraction=${b.fraction} longest_s=${b.longest_s} elapsed_s=${Math.round(b.elapsed_ms / 1000)} updated=${b.updated_iso}${b.witness_dead === true ? ' witness=DEAD' : ''}`;
   } catch { return null; }
 }
 
@@ -409,7 +414,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       const r = tkWake({ runDir: o.runDir, cpus: o.cpus, seams, dryRun: o.dryRun });
       out(r);
       process.stdout.write(`watchdog: why=${r.why} act=${r.act}${r.dryRun ? ' (dry-run)' : ''}: ${r.explain}\n`);
-      { const ps = pauseSummaryLine(o.runDir); if (ps) process.stdout.write(`${ps}\n`); }
+      { const ps = pauseSummaryLine(o.runDir); if (ps) process.stdout.write(`${ps}\n`); if (ps && / witness=DEAD$/.test(ps)) { process.stdout.write('ALERT: the VM-pause witness thread is dead (no tick for > 10 s); every pause is now a stall (R17, O-R17-4)\n'); process.exitCode = 2; } }
       process.stdout.write(`${vmForkLine(vmForkCount())}\n`); // E-R18-3 (5)
       if (r.alert) { process.stdout.write(`ALERT: ${r.alert}\n`); process.exitCode = 2; }
     } catch (e) { process.stdout.write(`ALERT: watchdog could not decide: ${e.message}\n`); process.exitCode = 3; }

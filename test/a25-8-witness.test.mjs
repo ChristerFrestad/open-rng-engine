@@ -1,6 +1,8 @@
 // E-R18-3 (4) (CoS 23:15 CET; CONTROL-RESULT-16 O-R16-1): the supervisor's VM-pause witness, a 1 s heartbeat in its own thread.
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { startWitness, overlapMs, WITNESS_RULE } from '../verification/ops/a25-8-witness.mjs';
 import { prodSeams } from '../verification/harness/a25-8-seams-prod.mjs';
@@ -11,7 +13,7 @@ test('E-R18-3 (4) witness overlapMs: the witnessed milliseconds inside [a, b]', 
   assert.equal(overlapMs([[100n * MS, 200n * MS]], 0n, 1000n * MS), 100);
   assert.equal(overlapMs([[100n * MS, 200n * MS], [500n * MS, 900n * MS]], 150n * MS, 600n * MS), 150);
   assert.equal(overlapMs([[100n * MS, 200n * MS]], 300n * MS, 400n * MS), 0);
-  assert.deepEqual({ ...WITNESS_RULE }, { tick_ms: 1000, gap_ms: 2500, ring: 256 });
+  assert.deepEqual({ ...WITNESS_RULE }, { tick_ms: 1000, gap_ms: 2500, ring: 256, wait_ms: 2500, dead_ms: 10000 });
 });
 test('E-R18-3 (4) witness: a stalled main thread (the supervisor stall case) is NOT witnessed: the witness thread kept ticking', async () => {
   const w = startWitness({ tick_ms: 50, gap_ms: 250 });
@@ -32,4 +34,38 @@ test('E-R18-3 (4): prodSeams carries the pauseWitness seam it is given (the run 
   assert.match(readFileSync(new URL('../verification/ops/a25-8-run.mjs', import.meta.url), 'utf8'), /pauseWitness: WIT\(\)\.witness/, 'the run CLI binds it');
   assert.doesNotThrow(() => checkSeams(s));
   assert.throws(() => checkSeams({ ...s, pauseWitness: 1 }), /pauseWitness must be a function/);
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+test('R17-B: witness() first waits (bounded) for a witness tick at or after the gap end; no tick within the wait = null', async () => {
+  const w = startWitness({ tick_ms: 100, gap_ms: 250, wait_ms: 1500 });
+  try {
+    await sleep(250);
+    const t0 = process.hrtime.bigint(); const b = t0 + 300n * MS; // a gap end 300 ms in the future
+    const v = w.witness(b - 1000n * MS, b); const waited = Number((process.hrtime.bigint() - t0) / MS);
+    assert.equal(typeof v, 'number'); assert.ok(waited >= 250 && waited < 1500, `waited ${waited} ms for the tick after b`);
+    assert.ok(w.lastTickNs() >= b); assert.ok(w.ageMs() < 1000);
+  } finally { await w.stop(); }
+  const slow = startWitness({ tick_ms: 60000, wait_ms: 300 });
+  try { await sleep(50); const b = process.hrtime.bigint(); const t0 = Date.now(); assert.equal(slow.witness(b - 1000n * MS, b), null, 'no tick after b within 300 ms'); assert.ok(Date.now() - t0 < 1500, 'bounded'); }
+  finally { await slow.stop(); }
+});
+test('R17-B real freeze: SIGSTOP/SIGCONT of the WHOLE process (real witness + real pauseTick): every freeze is a pause, extended, none a stall', async () => {
+  const fx = fileURLToPath(new URL('./fixtures/a25-8-freeze-probe.mjs', import.meta.url));
+  const ch = spawn(process.execPath, [fx], { env: { ...process.env, NODE_OPTIONS: '', TICK_MS: '1000', THR_MS: '2500' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; ch.stdout.on('data', (d) => { out += d; }); let err = ''; ch.stderr.on('data', (d) => { err += d; });
+  const exited = new Promise((r) => ch.on('exit', r));
+  try {
+    for (let i = 0; i < 50 && !out.includes('ready'); i++) await sleep(100);
+    assert.ok(out.includes('ready'), `probe did not start: ${err}`);
+    await sleep(1500);
+    const N = 6;
+    for (let i = 0; i < N; i++) { process.kill(ch.pid, 'SIGSTOP'); await sleep(3200); process.kill(ch.pid, 'SIGCONT'); await sleep(1600 + (i % 3) * 400); }
+    await sleep(1200); process.kill(ch.pid, 'SIGUSR2'); await exited;
+    const r = JSON.parse(out.trim().split('\n').at(-1));
+    assert.equal(r.alive, true);
+    assert.equal(r.rows.length, N, JSON.stringify(r.rows));
+    assert.deepEqual(r.rows.map((x) => x.kind), Array(N).fill('pause'), `misclassified: ${JSON.stringify(r.rows)}`);
+    assert.ok(r.rows.every((x) => x.extended), 'every freeze extended the deadline');
+  } finally { try { ch.kill('SIGKILL'); } catch { /* gone */ } }
 });

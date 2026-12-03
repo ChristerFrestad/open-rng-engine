@@ -418,3 +418,36 @@ test('E-R18-3 (5): the vm-fork count is read-only (O_RDONLY|O_NONBLOCK, no write
   assert.deepEqual(sess.at(-1).vm_fork, { count: 7, source: 'fake' });
   assert.match(readFileSync(join(x.runDir, 'launcher.log'), 'utf8'), /exec idx=0 kind=grid entry=e excluded segments=1 fsync=3 replay=0 pauses=1 pair_rerun=true/);
 });
+
+// CoS ruling R17 (2026-12-03 00:45 CET): R17-A pause re-run budget -> review (not HOLD); O-R17-4 dead witness = ALERT.
+test('R17-A: a runTk HOLD-FOR-REVIEW (pause re-run budget) writes tk-state hold-for-review; the watchdog alerts and never auto-resumes it', async () => {
+  const x = await launched('hfr'); const cli = fakeCli();
+  const why = 'pause re-run budget exceeded: pair grid#0 hit by a pause 41 times (cap 40, R17-A)';
+  const r = await W(x, { startOrResume: cli.fn, runTk: async () => ({ status: 'HOLD-FOR-REVIEW', why, H: 1, count: [], extra_rounds: 0 }) });
+  assert.equal(r.status, 'HOLD-FOR-REVIEW');
+  const st = JSON.parse(readFileSync(join(x.runDir, 'tk-state.json'), 'utf8')); assert.equal(st.status, 'hold-for-review'); assert.equal(st.why, why);
+  const w = L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: { readBootId: () => 'b1', readBtime: () => 0, pidAlive: () => false, spawnDetached: () => { throw new Error('must not spawn'); } } });
+  assert.equal(w.act, false); assert.equal(w.why, 'tk-hold-for-review'); assert.match(w.alert, /hold-for-review: pause re-run budget exceeded/);
+});
+
+test('O-R17-4: a witness older than dead_ms on a normal heartbeat tick = ALERT witness-dead (latched, once), recovered when it ticks; the watchdog line and exit 2', async () => {
+  const d = mkdtempSync(join(SCR, 'wd-')); const f = join(d, 'heartbeat.log');
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let t = 0, age = 500; const hb = L.startHeartbeat(f, { intervalMs: 10, okEveryMs: 1e9, mono: () => t, wall: () => 'W', witnessAge: () => age, deadMs: 10000 });
+  t += 10; await wait(40); age = 12000; t += 10; await wait(40); t += 10; await wait(40);
+  assert.equal(hb.summary().witness_dead, true);
+  assert.equal(JSON.parse(readFileSync(join(d, 'pause-summary.json'), 'utf8')).witness_dead, true);
+  assert.match(L.pauseSummaryLine(d), / witness=DEAD$/);
+  age = 300; t += 10; await wait(40); hb.stop();
+  const log = readFileSync(f, 'utf8');
+  assert.equal((log.match(/ALERT witness-dead age_ms=12000/g) ?? []).length, 1, log); assert.match(log, /witness-recovered age_ms=300/);
+  assert.doesNotMatch(L.pauseSummaryLine(d), /witness=DEAD/);
+  // a GAP tick (the process itself was frozen) never checks the witness age
+  const f2 = join(d, 'hb2.log'); let t2 = 0; const hb2 = L.startHeartbeat(f2, { intervalMs: 10, okEveryMs: 1e9, mono: () => t2, wall: () => 'W', witnessAge: () => 60000, deadMs: 10000 });
+  t2 += 9000; await wait(40); hb2.stop(); const l2 = readFileSync(f2, 'utf8'); assert.match(l2, /GAP gap_ms=9000/);
+  // the watchdog CLI: a done run-dir whose summary says witness dead -> ALERT, exit 2
+  const rd = join(d, 'run'); mkdirSync(rd); writeFileSync(join(rd, 'launch-record.json'), JSON.stringify({ cpus: '2-7' })); writeFileSync(join(rd, 'tk-state.json'), JSON.stringify({ status: 'done' }));
+  writeFileSync(join(rd, 'pause-summary.json'), JSON.stringify({ count: 0, total_s: 0, fraction: 0, longest_s: 0, elapsed_ms: 1000, updated_iso: 'W', witness_dead: true }));
+  const r = spawnSync(process.execPath, [join(process.cwd(), 'verification/ops/a25-8-tk-launch.mjs'), 'watchdog', '--run-dir', rd, '--cpus', '2-7'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(r.status, 2, `${r.stdout}${r.stderr}`); assert.match(r.stdout, / witness=DEAD$/m); assert.match(r.stdout, /^ALERT: the VM-pause witness thread is dead/m);
+});

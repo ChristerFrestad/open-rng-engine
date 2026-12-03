@@ -169,7 +169,7 @@ test('E-R18-3 (1) F-R16-1: H excludes pause time; control probe 600 s running + 
   assert.ok(Math.abs(TK.partHours(two) - 2 * 800 / 3600) < 1e-12);
   const st = [hbAt(0n), { kind: 'stall', start_mono_ns: String(300n * SEC), end_mono_ns: String(600n * SEC), gap_ms: 300000 }, hbAt(900n * SEC)];
   assert.ok(Math.abs(TK.partHours(st) - 0.25) < 1e-12, 'a stall is not discounted');
-  assert.deepEqual(TK.pauseIntervals(ev), [[300n * SEC, 600n * SEC, 7]]);
+  assert.deepEqual(TK.pauseIntervals(ev), [[300n * SEC, 600n * SEC, 7, 1]], "O-R17-3: [a, b, seq, session]");
 });
 test('E-R18-3 (1): the start-gate example (k_ref = 3) uses running-time H: true H 784 -> p 0.018 HOLD; the pause-inflated H (f = 0.35) would be GO', () => {
   const T = 784 / 0.65; const tNs = BigInt(Math.round(T * 3.6e12)); const pNs = BigInt(Math.round(T * 0.35 * 3.6e12));
@@ -179,17 +179,45 @@ test('E-R18-3 (1): the start-gate example (k_ref = 3) uses running-time H: true 
   const g = TK.startGate(k); assert.ok(Math.abs(g.mu - 0.5476) < 1e-3, String(g.mu)); assert.ok(Math.abs(g.p - 0.018) < 1e-3, String(g.p)); assert.equal(g.decision, 'HOLD-FOR-REVIEW');
   const raw = TK.startGate({ k_ref: 3, H_ref: T }); assert.ok(Math.abs(raw.p - 0.054) < 2e-3, String(raw.p)); assert.equal(raw.decision, 'GO', 'the old inflated H flips it');
 });
-test('E-R18-3 (2) F-R16-2: a sample overlapping a pause is excluded (like a review interval) and counted; a pair with one is re-run and logged', async () => {
-  const seg = (t0, t1, seg = 0) => ({ kind: 'tk-sample', sample: 'segment', part: 'S01/0', seg, t0_mono_ns: String(t0), t1_mono_ns: String(t1), wal: true, wal_bytes: 1, mirror_wal_bytes: 1, vmhwm_kb: 1, ckpt_write: true, fsync_ns: [1, 2, 3] });
-  const s = TK.samplesFromEvents([pauseLine(150n, 160n), seg(100, 199), seg(200, 299, 1), { kind: 'tk-sample', sample: 'replay', ns: 5, t0_mono_ns: '155', t1_mono_ns: '170' }]);
-  assert.equal(s.review, true); assert.deepEqual(s.fsync.map((x) => x.review), [true, true, true, false, false, false]);
-  assert.deepEqual(s.excluded, { segments: 1, fsync: 3, replay: 1, pauses: 1 }); assert.deepEqual(s.excluded_by, [7]);
-  const none = TK.samplesFromEvents([seg(100, 199)]); assert.deepEqual(none.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 0 });
-  const prog = [];
-  const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: fakeExec(3.2, { pause: (n) => n === 1 }), onProgress: (x) => prog.push(x) });
-  assert.equal(r.count.filter((x) => x.kind === 'grid').length, NO_FILL2.length * 10 + 2, 'the WAL-on/off pair overlapping a pause is re-run (2 extra executions)');
-  assert.equal(r.count[0].excluded.pauses, 1); assert.ok(r.count[0].excluded.segments >= 1);
-  assert.equal(r.count.filter((x) => x.excluded.pair_rerun).length, 1, 'the pair close is logged as re-run');
-  assert.ok(prog.every((x) => x.excluded && Number.isInteger(x.excluded.fsync)), 'a per-execution exclusion count in every progress record');
-  assert.ok(Object.values(r.report.entries).every((x) => x.overhead.n === 5), 'n_min still met with the re-run pair');
+test('R17-A (CoS ruling R17; F-R17-2): a pause drops only the time-valued fsync batches it hit (outside the frozen exclusion counts); rss, wal_bytes and replay keep their samples; a grid pair whose wall a pause hit is re-run and logged', async () => {
+  const seg = (t0, t1, seg = 0, ends = null) => ({ kind: 'tk-sample', sample: 'segment', part: 'S01/0', seg, t0_mono_ns: String(t0), t1_mono_ns: String(t1), wal: true, wal_bytes: 1, mirror_wal_bytes: 1, vmhwm_kb: 1, ckpt_write: true, fsync_ns: [1, 2, 3], ...(ends ? { fsync_end_ns: ends } : {}) });
+  // per batch: the pause [150, 160] hits only the batch ending at 155 (its [153, 155]); the other two are kept
+  const s = TK.samplesFromEvents([pauseLine(150n, 160n), seg(100, 199, 0, ['120', '155', '190']), seg(200, 299, 1), { kind: 'tk-sample', sample: 'replay', ns: 5, t0_mono_ns: '155', t1_mono_ns: '170' }]);
+  assert.equal(s.review, false, 'a pause is not a measurement exclusion'); assert.deepEqual(s.fsync.map((x) => [x.ns, x.review]), [[1, false], [3, false], [1, false], [2, false], [3, false]]);
+  assert.deepEqual(s.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 1, pause_dropped_fsync: 1, pause_hit_wall: true });
+  assert.deepEqual(s.rss.map((x) => x.review), [false, false], 'rss kept (non-time row)'); assert.deepEqual(s.walSegs.map((x) => x.review), [false, false], 'wal_bytes kept');
+  assert.deepEqual(s.replay.map((x) => x.review), [false], 'replay kept (non-time row, CoS ruling R17)');
+  // no fsync_end_ns (older lines): the segment's [t0, t1] decides, all of its batches dropped
+  const old = TK.samplesFromEvents([pauseLine(150n, 160n), seg(100, 199)]); assert.equal(old.fsync.length, 0); assert.equal(old.excluded.pause_dropped_fsync, 3);
+  // the frozen fsync row: pause-dropped batches are in neither the numerator nor the denominator
+  const m = TK.metricsReport({ fsync: s.fsync, pairs: [], walSegs: [], rss: [], replay: [] }).rows.fsync; assert.equal(m.n, 5); assert.equal(m.n_excluded, 0); assert.equal(m.excluded_frac, 0);
+  // a review interval is still a measurement exclusion, counted as before
+  const rv = TK.samplesFromEvents([{ kind: 'clock-gap', class: 'review', t_mono_ns: '150', mono_delta_ms: '0', seq: 3 }, seg(100, 199, 0, ['120', '155', '190'])]);
+  assert.deepEqual(rv.fsync.map((x) => x.review), [true, true, true]); assert.equal(rv.excluded.fsync, 3); assert.equal(rv.review, true);
+  const none = TK.samplesFromEvents([seg(100, 199)]); assert.deepEqual(none.excluded, { segments: 0, fsync: 0, replay: 0, pauses: 0, pause_dropped_fsync: 0, pause_hit_wall: false });
+  const prog = []; const plans = [];
+  const fe = fakeExec(3.2, { pause: (n) => n === 1 }); const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: (p, o) => { plans.push(p); return fe(p, o); }, onProgress: (x) => prog.push(x) });
+  assert.equal(r.status, 'COUNT-DONE');
+  assert.equal(r.count.filter((x) => x.kind === 'grid').length, NO_FILL2.length * 10 + 2, 'the WAL-on/off pair whose wall a pause hit is re-run (2 extra executions)');
+  assert.equal(r.count[0].excluded.pauses, 1); assert.equal(r.count[0].excluded.segments, 0); assert.ok(r.count[0].excluded.pause_dropped_fsync >= 1);
+  const rr = r.count.filter((x) => x.excluded.pair_rerun); assert.equal(rr.length, 1); assert.equal(rr[0].excluded.pair_rerun_cause, 'pause'); assert.equal(rr[0].excluded.pause_reruns, 1);
+  assert.deepEqual(plans.slice(2, 4).map((p) => p.wal), plans.slice(0, 2).map((p) => p.wal), 'the re-run pair runs each side with its own plan, in the planned order');
+  assert.ok(prog.every((x) => x.excluded && Number.isInteger(x.excluded.pause_dropped_fsync)), 'a per-execution count in every progress record');
+  assert.ok(Object.values(r.report.entries).every((x) => x.overhead.n === 5 && x.fsync.n_excluded === 0 && x.rss.status === 'PASS'), 'n_min met; no frozen exclusion from the pause');
+  assert.deepEqual(r.pause_reruns, { [`${NO_FILL2[0].key}#0`]: 1 });
+});
+test('R17-A: the pause re-run budget per grid pair; over the cap the COUNT loop goes to HOLD-FOR-REVIEW (not HOLD)', async () => {
+  assert.equal(TK.PAUSE_RERUN_CAP, 40);
+  const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: fakeExec(3.2, { pause: () => true }), pauseRerunCap: 2 });
+  assert.equal(r.status, 'HOLD-FOR-REVIEW'); assert.match(r.why, /pause re-run budget exceeded: pair .*#0 hit by a pause 3 times \(cap 2, R17-A\)/);
+  assert.equal(r.count.filter((x) => x.kind === 'grid').length, 6, '1 pair + 2 re-runs, then review');
+});
+test('R17 O-R17-3: pause and review intervals only meet hb deltas and samples of their own session', () => {
+  const seg = (t0, t1) => ({ kind: 'tk-sample', sample: 'segment', part: 'S01/0', seg: 0, t0_mono_ns: String(t0), t1_mono_ns: String(t1), wal: true, wal_bytes: 1, mirror_wal_bytes: 1, vmhwm_kb: 1, ckpt_write: true, fsync_ns: [1] });
+  const ev = [{ kind: 'session', session: 1, boot_id: 'b1' }, hbAt(0n), pauseLine(300n * SEC, 600n * SEC), hbAt(900n * SEC),
+    { kind: 'resume', session: 2, boot_id: 'b2' }, { ...hbAt(0n), boot_id: 'b2' }, { ...hbAt(900n * SEC), boot_id: 'b2' }, seg(400n * SEC, 500n * SEC)];
+  assert.ok(Math.abs(TK.partHours(ev) - (600 + 900) / 3600) < 1e-12, `session 1's pause is subtracted only from session 1 (${TK.partHours(ev)})`);
+  const s2only = ev.map((o) => (o.kind === 'pause' ? { ...o, session: 2 } : o)); assert.ok(Math.abs(TK.partHours(s2only) - (900 + 600) / 3600) < 1e-12, 'the same pause tagged session 2 hits session 2 only');
+  const s = TK.samplesFromEvents(ev); assert.equal(s.fsync.length, 1, 'a session-2 sample is not dropped by a session-1 pause'); assert.equal(s.excluded.pause_dropped_fsync, 0);
+  assert.deepEqual(TK.sessionTags([{ kind: 'x' }, { kind: 'session', session: 4 }, { kind: 'y' }]), [null, 4, 4]);
 });

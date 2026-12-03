@@ -20,6 +20,9 @@ export const ALPHA = 0.05;
 export const W_PARTS = 8; // sizing: one segment = 8 parts x seg wall, W = 8 (ANTATT in the sizing itself)
 export const GRID_PAIRS = 5; // prereg §2 / sizing: 10 paired segments = 5 WAL-on + 5 WAL-off
 export const FILL_CHUNK = 3; // ANTATT: fill segments run as parts of up to 3 consecutive segments (gives the WAL-bytes row its 3 consecutive WAL-on segments)
+// R17-A (CoS ruling R17): the pause-excluded re-run budget per grid pair (dev proposal, see CONTROL-REQUEST-19 and the
+// r21 simulation); a pair hit by a pause more often than this sends the COUNT loop to HOLD-FOR-REVIEW (not HOLD).
+export const PAUSE_RERUN_CAP = 40;
 export const NMIN = Object.freeze({ // prereg §4
   fsync: { min_batches: 299, max_excl: 0.20 },
   overhead: { pairs: 5, max_frac: 0.02, max_excl: 0 },
@@ -105,41 +108,61 @@ export function injList({ kTests, entries = TK_ENTRIES, classId = 'tki' }) {
 }
 
 // hb lines (one per tick interval, parts array) -> exposureFromHb records.
+// R17 lower finding (O-R17-3): every line is tagged with the session of the last session/resume line before it (an
+// execution resumed after a reboot restarts the monotonic clock); a pause or review interval only meets hb deltas and
+// samples of its own session. No session line (unit fixtures): untagged, matches all, as before.
+export function sessionTags(events) { let s = null; return events.map((o) => { if ((o.kind === 'session' || o.kind === 'resume') && o.session != null) s = o.session; return s; }); }
 export function hbRecords(events) {
-  const out = [];
-  for (const o of events) if (o.kind === 'hb') for (const p of o.parts) out.push({ part: p.part, t_mono_ns: BigInt(o.t_mono_ns), boot_id: o.boot_id, helper_live: p.helper_live === true });
+  const out = []; const tg = sessionTags(events);
+  events.forEach((o, i) => { if (o.kind === 'hb') for (const p of o.parts) out.push({ part: p.part, t_mono_ns: BigInt(o.t_mono_ns), boot_id: o.boot_id, helper_live: p.helper_live === true, session: tg[i] }); });
   return out;
 }
 // E-R18-3 (1)/(2): the recorded VM pause intervals of one execution (supervisor 'pause' lines; a 'stall' is not a pause).
 // Pause lines are within one session, so one boot's monotonic clock, like the hb lines they are subtracted from.
-export const pauseIntervals = (events) => events.filter((o) => o.kind === 'pause').map((o) => [BigInt(o.start_mono_ns), BigInt(o.end_mono_ns), o.seq]);
+export const pauseIntervals = (events) => { const tg = sessionTags(events); return events.flatMap((o, i) => (o.kind === 'pause' ? [[BigInt(o.start_mono_ns), BigInt(o.end_mono_ns), o.seq, o.session ?? tg[i]]] : [])); };
 // F-R16-1: H is running time: every pause interval's overlap is subtracted from each part's exposure.
 export function partHours(events) { return exposureFromHb(hbRecords(events), pauseIntervals(events)); }
 // Review ticks (e5.4 P5): [t - dm, t] of every clock-gap line of class review. A pure tick excludes nothing (M-A8-173).
-export const reviewIntervals = (events) => events.filter((o) => o.kind === 'clock-gap' && o.class === 'review').map((o) => [BigInt(o.t_mono_ns) - BigInt(o.mono_delta_ms) * 1000000n, BigInt(o.t_mono_ns), o.seq]);
-const overlaps = (iv, t0, t1) => iv.some(([a, b]) => BigInt(t0) <= b && BigInt(t1) >= a);
+export const reviewIntervals = (events) => { const tg = sessionTags(events); return events.flatMap((o, i) => (o.kind === 'clock-gap' && o.class === 'review' ? [[BigInt(o.t_mono_ns) - BigInt(o.mono_delta_ms) * 1000000n, BigInt(o.t_mono_ns), o.seq, o.session ?? tg[i]]] : [])); };
+const sameS = (a, b) => a == null || b == null || a === b;
+const overlaps = (iv, t0, t1, s = null) => iv.some(([a, b, , is]) => sameS(is, s) && BigInt(t0) <= b && BigInt(t1) >= a);
 // One execution's samples from its EVENTS (tk-sample lines). Exclusion is per segment (B-8): every fdatasync sample of
 // a segment whose [t0, t1] overlaps a review interval is excluded, with the clock-gap seqs listed.
-// E-R18-3 (2) (F-R16-2): a pause interval excludes exactly like a review interval (the sample is flagged review = excluded,
-// a grid pair with one is re-run); excluded = the per-execution count of excluded samples, logged by runTk.
+// R17-A (CoS ruling R17, 2026-12-03 00:45 CET; CONTROL-RESULT-17 F-R17-2; supersedes E-R18-3 (2)): a pause interval
+// touches ONLY time-valued samples. (i) fsync latencies: a batch whose own [end - ns, end] (fsync_end_ns, per batch;
+// older lines without it: the segment's [t0, t1]) overlaps a pause is DROPPED from the pool: neither kept nor counted in
+// the frozen exclusion numerator or denominator (pause_dropped_fsync). (ii) the grid execution wall (overhead pair): a
+// pause inside it marks pause_hit_wall, and runTk re-runs the pair (the existing re-run). rss, wal_bytes and replay are
+// non-time rows: pause-overlapping samples are kept as normal. Review intervals (measurement exclusions) are unchanged:
+// flagged review, counted in the frozen limits. excluded = the per-execution counts, logged by runTk.
 export function samplesFromEvents(events) {
-  const pv = pauseIntervals(events);
-  const iv = [...reviewIntervals(events), ...pv];
-  const segs = events.filter((o) => o.kind === 'tk-sample' && o.sample === 'segment');
-  const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, excluded_by: iv.map((x) => x[2]), excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length } };
+  const pv = pauseIntervals(events), iv = reviewIntervals(events); const tg = sessionTags(events);
+  const segs = []; const reps = [];
+  events.forEach((o, i) => { if (o.kind === 'tk-sample' && o.sample === 'segment') segs.push([o, tg[i]]); else if (o.kind === 'tk-sample' && o.sample === 'replay') reps.push([o, tg[i]]); });
+  const out = { fsync: [], walSegs: [], replay: [], rss: [], wall_ns: 0, review: false, pause_hit_wall: false, excluded_by: iv.map((x) => x[2]),
+    excluded: { segments: 0, fsync: 0, replay: 0, pauses: pv.length, pause_dropped_fsync: 0, pause_hit_wall: false } };
   const bySeg = new Map();
-  for (const g of segs) {
-    const review = overlaps(iv, g.t0_mono_ns, g.t1_mono_ns);
+  for (const [g, sg] of segs) {
+    const review = overlaps(iv, g.t0_mono_ns, g.t1_mono_ns, sg);
     out.review = out.review || review;
     if (review) { out.excluded.segments += 1; out.excluded.fsync += g.fsync_ns.length; }
-    for (const ns of g.fsync_ns) out.fsync.push({ ns, review });
+    const ends = Array.isArray(g.fsync_end_ns) && g.fsync_end_ns.length === g.fsync_ns.length ? g.fsync_end_ns : null;
+    g.fsync_ns.forEach((ns, j) => {
+      if (!review) {
+        const hit = ends ? overlaps(pv, BigInt(ends[j]) - BigInt(ns), ends[j], sg) : overlaps(pv, g.t0_mono_ns, g.t1_mono_ns, sg);
+        if (hit) { out.excluded.pause_dropped_fsync += 1; return; } // R17-A: dropped, outside the frozen exclusion counts
+      }
+      out.fsync.push({ ns, review });
+    });
     out.rss.push({ vmhwm_kb: g.vmhwm_kb, ckpt_write: g.ckpt_write === true, review });
     if (g.wal) { const prev = bySeg.get(g.part) ?? 0; bySeg.set(g.part, prev + 1); out.walSegs.push({ part: g.part, seg: g.seg, bytes: g.wal_bytes, mirror_bytes: g.mirror_wal_bytes, run_len: prev + 1, consecutive: prev + 1 >= 3, review }); }
   }
-  for (const r of events.filter((o) => o.kind === 'tk-sample' && o.sample === 'replay')) { const rv = overlaps(iv, r.t0_mono_ns, r.t1_mono_ns); if (rv) out.excluded.replay += 1; out.replay.push({ ns: r.ns, review: rv }); }
-  const ss = events.filter((o) => o.kind === 'session' || o.kind === 'resume'), se = events.filter((o) => o.kind === 'session-end');
-  if (segs.length) out.wall_ns = Number(BigInt(segs.at(-1).t1_mono_ns) - BigInt(segs.reduce((a, g) => (BigInt(g.t0_mono_ns) < a ? BigInt(g.t0_mono_ns) : a), BigInt(segs[0].t0_mono_ns))));
-  void ss; void se;
+  for (const [r, sr] of reps) { const rv = overlaps(iv, r.t0_mono_ns, r.t1_mono_ns, sr); if (rv) out.excluded.replay += 1; out.replay.push({ ns: r.ns, review: rv }); }
+  if (segs.length) {
+    const t0 = segs.reduce((a, [g]) => (BigInt(g.t0_mono_ns) < a ? BigInt(g.t0_mono_ns) : a), BigInt(segs[0][0].t0_mono_ns)); const t1 = BigInt(segs.at(-1)[0].t1_mono_ns);
+    out.wall_ns = Number(t1 - t0);
+    out.pause_hit_wall = segs.some(([g, sg]) => overlaps(pv, g.t0_mono_ns, g.t1_mono_ns, sg)); out.excluded.pause_hit_wall = out.pause_hit_wall;
+  }
   return out;
 }
 
@@ -245,14 +268,14 @@ export function preflight(tk, entries = TK_ENTRIES, inj = null) {
 // Orchestration. runExecution(plan, { kill? }) -> { run_id, events, events_sha256, samples }. Executions run one at a
 // time (COUNT before INJ, never concurrent). Extra whole fill rounds (same mix, same order) are appended until the
 // stop rule holds; maxRounds bounds this. k_ref is computed only after the COUNT loop ends.
-export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExtraRounds = 3, onProgress = () => {} }) {
+export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExtraRounds = 3, onProgress = () => {}, pauseRerunCap = PAUSE_RERUN_CAP }) {
   const tk = buildTkPlan({ kTests, entries });
   const pf = preflight(tk, entries, injList({ kTests, entries: TK_ENTRIES }));
   if (!pf.ok) return { status: 'REFUSED', why: `pre-start: n_min rows unmeetable at this sizing: ${pf.refused.join(', ')} (M-2)`, preflight: pf, H: 0, count: [] };
   const count = []; const samples = { fsync: [], pairs: [], walSegs: [], replay: [], rss: [] };
   const fillMix = tk.executions.filter((x) => x.kind === 'fill');
   let queue = [...tk.executions]; let extra = 0; let H = 0; let report = tkReport(samples, entries); let idx = tk.executions.length;
-  const pending = new Map();
+  const pending = new Map(); const pauseReruns = new Map();
   for (;;) {
     while (queue.length) {
       const x = queue.shift();
@@ -262,11 +285,21 @@ export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExt
       count.push({ ...r, kind: x.kind, entry: x.entry, excluded: ex }); H += partHours(r.events);
       for (const k of Object.keys(samples)) if (k !== 'pairs') samples[k].push(...(smp[k] ?? []).map((v) => ({ ...v, entry: x.entry })));
       if (x.kind === 'grid') { // pair the WAL-on and WAL-off walls
-        const key = `${x.entry}#${x.pair}`; const w = smp.wall_ns; const rv = smp.review === true;
-        if (!pending.has(key)) pending.set(key, { [x.wal ? 'on' : 'off']: w, review: rv });
-        else { const p = pending.get(key); p[x.wal ? 'on' : 'off'] = w; p.review = p.review || rv; pending.delete(key);
-          if (p.review) { ex.pair_rerun = true; queue.unshift({ ...x, wal: true, idx: idx++ }, { ...x, wal: false, idx: idx++ }); } // a pair spanning a review tick is re-run
-          else samples.pairs.push({ entry: x.entry, on_ns: p.on, off_ns: p.off, review: false }); }
+        const key = `${x.entry}#${x.pair}`; const w = smp.wall_ns; const rv = smp.review === true; const ph = smp.pause_hit_wall === true;
+        const side = x.wal ? 'on' : 'off';
+        if (!pending.has(key)) pending.set(key, { [side]: w, review: rv, pause: ph, items: { [side]: x } });
+        else { const p = pending.get(key); p[side] = w; p.items[side] = x; p.review = p.review || rv; p.pause = p.pause || ph; pending.delete(key);
+          if (p.review || p.pause) {
+            ex.pair_rerun = true; ex.pair_rerun_cause = p.review ? 'review' : 'pause';
+            if (!p.review) { // R17-A: the pause-excluded re-run budget, per grid pair (PAUSE_RERUN_CAP); over it = review, not HOLD
+              const n = (pauseReruns.get(key) ?? 0) + 1; pauseReruns.set(key, n); ex.pause_reruns = n;
+              if (n > pauseRerunCap) { onProgress({ idx: x.idx, kind: x.kind, entry: x.entry, H, excluded: ex });
+                return { status: 'HOLD-FOR-REVIEW', why: `pause re-run budget exceeded: pair ${key} hit by a pause ${n} times (cap ${pauseRerunCap}, R17-A)`, H, report: tkReport(samples, entries), count, pause_reruns: Object.fromEntries(pauseReruns) }; }
+            }
+            // re-run the pair in its planned order with each side's own plan (R17: was both sides with the second's plan)
+            const a = p.items.on, b = p.items.off; const first = a.idx < b.idx ? a : b, second = first === a ? b : a;
+            queue.unshift({ ...first, idx: idx++ }, { ...second, idx: idx++ });
+          } else samples.pairs.push({ entry: x.entry, on_ns: p.on, off_ns: p.off, review: false }); }
       }
       onProgress({ idx: x.idx, kind: x.kind, entry: x.entry, H, excluded: ex }); // E-R18-3 (2): per-execution exclusion count
     }
@@ -277,5 +310,5 @@ export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExt
     if (extra >= maxExtraRounds) return { status: 'HOLD', why: 'stop rule not met after the extra fill rounds', H, report, count };
     extra += 1; queue = fillMix.map((x) => ({ ...x, idx: idx++ }));
   }
-  return { status: 'COUNT-DONE', H, report, count, extra_rounds: extra };
+  return { status: 'COUNT-DONE', H, report, count, extra_rounds: extra, pause_reruns: Object.fromEntries(pauseReruns) };
 }

@@ -16,9 +16,9 @@ import { eventsView } from './a25-8-resume-watchdog.mjs';
 import { closeOutState, keyFileState, tmpName, cleanStaleTmp, recordKeylessHold } from './a25-8-closeout.mjs';
 import { EventsError } from '../harness/a25-8-events.mjs';
 import { acquireRunLock, layout } from '../harness/a25-8-supervisor.mjs';
-import { startWitness } from './a25-8-witness.mjs';
+import { processWitness } from './a25-8-witness.mjs';
 // E-R18-3 (4): one VM-pause witness thread per process (unref'd), started before the first session so it sees its pauses.
-let WIT_ = null; const WIT = () => (WIT_ ??= startWitness());
+const WIT = () => processWitness();
 // The K-b key path (same as a25-8-key.mjs keyPath; that module is loaded lazily with the grant).
 export const keyPathOf = (runDir, run_id) => join(runDir, 'keys', `${run_id}.key`);
 
