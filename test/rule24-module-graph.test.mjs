@@ -15,7 +15,9 @@ const put = (d, rel, src) => { mkdirSync(join(d, dirname(rel)), { recursive: tru
 
 test('rule 24: this repo is green (production entries do not reach verify/ or resetCht)', () => {
   const r = scanGraph(ROOT);
-  assert.ok(r.entries.includes('src/index.ts') && r.entries.includes('src/audited/index.ts'), r.entries.join(','));
+  // '.' is exported as the compiled dist/ target, which rule 24 maps back to its source src/index.ts.
+  assert.ok(r.entries.includes('src/index.ts'), r.entries.join(','));
+  assert.ok(!r.entries.some((e) => e.startsWith('dist/')), r.entries.join(','));
   assert.ok(!r.reachable.some((p) => p.split('/').includes('verify')), r.reachable.join(','));
   assert.deepEqual(r.hits, []);
   const cli = spawnSync(process.execPath, [TOOL, ROOT], { encoding: 'utf8' });

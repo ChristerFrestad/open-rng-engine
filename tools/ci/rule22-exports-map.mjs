@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Rule 22 — core exports allowlist (LIVE, in check:ph0).
 // Spec (read-only): PLAN r4.9 L136 R-28, L537, L825 item (22); quality v5.5.7 L278 QR-33, L584 CI 15.
-// The core package.json `exports` keys must be exactly {".", "./audited", "./package.json"}
+// The core package.json `exports` keys must be exactly {".", "./package.json"}
 // and each key is pinned to exactly one target (EXPORT_TARGET_PINS). Targets that are
 // absolute, '../', or under node_modules are red. `imports`, `browser` and `typesVersions`
 // are red; `main` is red unless it equals the pinned '.' target.
@@ -24,12 +24,24 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import ts from 'typescript';
 
-export const REQUIRED_EXPORT_KEYS = Object.freeze(['.', './audited', './package.json']);
+// Compiled-package build: '.' is the conditional compiled target; the './audited' skeleton is no longer a public subpath.
+export const REQUIRED_EXPORT_KEYS = Object.freeze(['.', './package.json']);
+export const DOT_TARGET = Object.freeze({ types: './dist/index.d.ts', import: './dist/index.js', default: './dist/index.js' });
 export const EXPORT_TARGET_PINS = Object.freeze({
-  '.': './src/index.ts',
-  './audited': './src/audited/index.ts',
+  '.': DOT_TARGET,
   './package.json': './package.json',
 });
+export const MAIN_PIN = './dist/index.js';
+export const TYPES_PIN = './dist/index.d.ts';
+// The exported-name scan always reads the TypeScript source behind '.', never the gitignored build output,
+// so it runs identically before and after `npm run build`.
+export const SOURCE_ENTRY = Object.freeze({ '.': 'src/index.ts' });
+function sameTarget(a, b) {
+  if (typeof b === 'string') return a === b;
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && kb.every((k) => ka.includes(k) && a[k] === b[k]);
+}
 export const FORBIDDEN_EXPORT_SEGMENTS = Object.freeze([
   '-testing', '-edge-experimental', 'packages/drbg', 'packages/mapping', 'packages/capability',
 ]);
@@ -52,7 +64,7 @@ export const QR33_TERM_ESCAPES = Object.freeze([
 export const RAW_BYTES_APIS = Object.freeze([
   'randomFillSync', 'randomBytes', 'randomFill', 'getRandomValues', 'randomUUID', 'randomInt',
 ]);
-export const PUBLIC_ENTRY_KEYS = Object.freeze(['.', './audited']);
+export const PUBLIC_ENTRY_KEYS = Object.freeze(['.']);
 
 export function uEscape(s) {
   return [...String(s)].map((c) => {
@@ -480,7 +492,7 @@ export function scanExports(pkg, { path = 'package.json' } = {}) {
     return hits;
   }
   if (pkg.exports === undefined) {
-    hits.push(`${path}:1: rule22-exports 'exports' is missing; keys must be exactly {".", "./audited", "./package.json"}`);
+    hits.push(`${path}:1: rule22-exports 'exports' is missing; keys must be exactly {".", "./package.json"}`);
     return hits;
   }
   const exp = pkg.exports;
@@ -492,7 +504,7 @@ export function scanExports(pkg, { path = 'package.json' } = {}) {
   const missing = REQUIRED_EXPORT_KEYS.filter((k) => !keys.includes(k));
   const extra = keys.filter((k) => !REQUIRED_EXPORT_KEYS.includes(k));
   if (missing.length || extra.length) {
-    hits.push(`${path}:1: rule22-exports keys are {${keys.join(', ')}} but must be exactly {".", "./audited", "./package.json"}` +
+    hits.push(`${path}:1: rule22-exports keys are {${keys.join(', ')}} but must be exactly {".", "./package.json"}` +
       (missing.length ? ` (missing ${missing.join(', ')})` : '') +
       (extra.length ? ` (extra ${extra.join(', ')})` : ''));
   }
@@ -502,8 +514,8 @@ export function scanExports(pkg, { path = 'package.json' } = {}) {
     const val = exp[k];
     const pin = EXPORT_TARGET_PINS[k];
     if (pin !== undefined) {
-      if (!isPinnedScalar(val) || val !== pin) {
-        hits.push(`${path}:1: rule22-exports key '${k}' must be pinned to exactly '${pin}' (got ${JSON.stringify(val)})`);
+      if (!sameTarget(val, pin)) {
+        hits.push(`${path}:1: rule22-exports key '${k}' must be pinned to exactly ${typeof pin === 'string' ? `'${pin}'` : JSON.stringify(pin)} (got ${JSON.stringify(val)})`);
       }
     }
     for (const t of collectStrings(val)) {
@@ -517,8 +529,11 @@ export function scanExports(pkg, { path = 'package.json' } = {}) {
   for (const field of ['imports', 'browser', 'typesVersions']) {
     if (pkg[field] !== undefined) hits.push(`${path}:1: rule22-exports '${field}' is red`);
   }
-  if (pkg.main !== undefined && pkg.main !== EXPORT_TARGET_PINS['.']) {
-    hits.push(`${path}:1: rule22-exports 'main' must be absent or exactly the pinned '.' target '${EXPORT_TARGET_PINS['.']}'; found ${JSON.stringify(pkg.main)}`);
+  if (pkg.main !== undefined && pkg.main !== MAIN_PIN) {
+    hits.push(`${path}:1: rule22-exports 'main' must be absent or exactly the pinned '.' runtime target '${MAIN_PIN}'; found ${JSON.stringify(pkg.main)}`);
+  }
+  if (pkg.types !== undefined && pkg.types !== TYPES_PIN) {
+    hits.push(`${path}:1: rule22-exports 'types' must be absent or exactly the pinned '.' types target '${TYPES_PIN}'; found ${JSON.stringify(pkg.types)}`);
   }
   return hits;
 }
@@ -528,10 +543,8 @@ export function publicEntryRels(pkg) {
   const rels = [];
   if (exp && typeof exp === 'object' && !Array.isArray(exp)) {
     for (const key of PUBLIC_ENTRY_KEYS) {
-      const val = exp[key];
-      const pin = EXPORT_TARGET_PINS[key];
-      const t = (typeof val === 'string' ? val : pin) ?? pin;
-      if (typeof t === 'string' && t.startsWith('.')) rels.push(posix(t.replace(/^\.\//, '')));
+      if (exp[key] == null) continue;
+      rels.push(SOURCE_ENTRY[key]);
     }
   }
   return [...new Set(rels)];
@@ -559,9 +572,16 @@ export function scanRoot(root, opts = {}) {
 }
 
 // Known-bad fixtures stored \u-escaped (CTO addendum 07:45), materialised only in scratch.
-const GOOD_PKG = {
+// The pre-build exports map, kept verbatim in the historical known-bad fixtures so the recorded
+// old-vs-new (475950db) verdict table in test/rule22-exports-map.test.mjs stays comparable.
+const LEGACY_PKG = {
   name: 'open-rng-engine', version: '0.0.0', private: true, type: 'module',
   exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json' },
+  dependencies: {},
+};
+const GOOD_PKG = {
+  name: 'open-rng-engine', version: '0.0.0', private: true, type: 'module',
+  exports: { '.': DOT_TARGET, './package.json': './package.json' },
   dependencies: {},
 };
 export const BAD_FIXTURES = {
@@ -569,14 +589,19 @@ export const BAD_FIXTURES = {
   'extra-drbg-key': { pkg: { ...GOOD_PKG, exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json', './drbg': './packages/drbg/src/index.ts' } }, reason: /rule22-exports/ },
   'wildcard-key': { pkg: { ...GOOD_PKG, exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json', './*': './src/*' } }, reason: /wildcard/ },
   'mapping-target': { pkg: { ...GOOD_PKG, exports: { '.': './packages/mapping/src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json' } }, reason: /packages\/mapping/ },
-  'plain-extra-key': { pkg: { ...GOOD_PKG, exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json', './internal': './src/health/index.ts' } }, reason: /extra \.\/internal/ },
+  'plain-extra-key': { pkg: { ...GOOD_PKG, exports: { '.': './src/index.ts', './package.json': './package.json', './internal': './src/health/index.ts' } }, reason: /extra \.\/internal/ },
   'absolute-target': { pkg: { ...GOOD_PKG, exports: { '.': '/tmp/evil.ts', './audited': './src/audited/index.ts', './package.json': './package.json' } }, reason: /is absolute/ },
   'dotdot-target': { pkg: { ...GOOD_PKG, exports: { '.': '../evil.ts', './audited': './src/audited/index.ts', './package.json': './package.json' } }, reason: /is '\.\.\/'/ },
   'node-modules-target': { pkg: { ...GOOD_PKG, exports: { '.': './node_modules/typescript/lib/typescript.js', './audited': './src/audited/index.ts', './package.json': './package.json' } }, reason: /is node_modules/ },
-  'imports-field': { pkg: { ...GOOD_PKG, imports: { '#x': './src/index.ts' } }, reason: /'imports' is red/ },
-  'browser-field': { pkg: { ...GOOD_PKG, browser: './src/index.ts' }, reason: /'browser' is red/ },
-  'typesVersions-field': { pkg: { ...GOOD_PKG, typesVersions: { '*': { '*': ['./src/index.ts'] } } }, reason: /'typesVersions' is red/ },
-  'main-not-pinned': { pkg: { ...GOOD_PKG, main: './src/verify/index.ts' }, reason: /'main' must be absent or exactly the pinned/ },
+  'imports-field': { pkg: { ...LEGACY_PKG, imports: { '#x': './src/index.ts' } }, reason: /'imports' is red/ },
+  'browser-field': { pkg: { ...LEGACY_PKG, browser: './src/index.ts' }, reason: /'browser' is red/ },
+  'typesVersions-field': { pkg: { ...LEGACY_PKG, typesVersions: { '*': { '*': ['./src/index.ts'] } } }, reason: /'typesVersions' is red/ },
+  'main-not-pinned': { pkg: { ...LEGACY_PKG, main: './src/verify/index.ts' }, reason: /'main' must be absent or exactly the pinned/ },
+  'types-not-pinned': { pkg: { ...GOOD_PKG, types: './src/verify/index.ts' }, reason: /'types' must be absent or exactly the pinned/ },
+  'dot-source-target': { pkg: { ...GOOD_PKG, exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json' } }, reason: /key '\.' must be pinned to exactly/ },
+  'dot-extra-condition': { pkg: { ...GOOD_PKG, exports: { '.': { ...DOT_TARGET, require: './dist/index.cjs' }, './package.json': './package.json' } }, reason: /key '\.' must be pinned to exactly/ },
+  'dot-wrong-types-condition': { pkg: { ...GOOD_PKG, exports: { '.': { ...DOT_TARGET, types: './dist/verify/index.d.ts' }, './package.json': './package.json' } }, reason: /key '\.' must be pinned to exactly/ },
+  'audited-subpath-back': { pkg: { ...GOOD_PKG, exports: { ...GOOD_PKG.exports, './audited': './src/audited/index.ts' } }, reason: /extra \.\/audited/ },
   'wrong-pin-package-json': { pkg: { ...GOOD_PKG, exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './src/verify/index.ts' } }, reason: /key '\.\/package\.json' must be pinned to exactly '\.\/package\.json'/ },
 };
 

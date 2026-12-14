@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-export const PRODUCTION_ENTRY_FALLBACK = Object.freeze(['src/index.ts', 'src/audited/index.ts']);
+export const PRODUCTION_ENTRY_FALLBACK = Object.freeze(['src/index.ts']);
 export const PROPOSED_CYCLING_ADAPTER = 'open-rng-engine-cycling'; // PROVISIONAL until the G1 name freeze; not official
 export const BINDING_SYMBOL_ALWAYS = Object.freeze(['resetCht', 'testMinter', 'replaySource']);
 export const RESET_SYMBOLS = BINDING_SYMBOL_ALWAYS; // back-compat alias
@@ -53,6 +53,15 @@ function collectStrings(v, out = []) {
   return out;
 }
 
+// Compiled-package build: an exports target under dist/ is build output (gitignored, absent in a clean
+// checkout). The graph is walked on the TypeScript source it was compiled from (dist/X.js and
+// dist/X.d.ts -> src/X.ts), so the check does not depend on whether a build ran, and the shipped
+// runtime graph is the compiled image of the checked source graph.
+function sourceOfTarget(rel) {
+  const m = /^dist\/(.+)\.(?:js|mjs|cjs|d\.ts|d\.mts|d\.cts)$/.exec(rel);
+  return m ? `src/${m[1]}.ts` : rel;
+}
+
 export function productionEntries(root) {
   const entries = [];
   const pkgPath = join(root, 'package.json');
@@ -64,7 +73,7 @@ export function productionEntries(root) {
         for (const key of Object.keys(exp)) {
           if (exp[key] == null) continue;
           for (const t of collectStrings(exp[key])) {
-            if (typeof t === 'string' && t.startsWith('.')) entries.push(posix(t.replace(/^\.\//, '')));
+            if (typeof t === 'string' && t.startsWith('.')) entries.push(sourceOfTarget(posix(t.replace(/^\.\//, ''))));
           }
         }
       }
@@ -207,7 +216,7 @@ function publicEntries(root) {
         for (const key of ['.', './audited']) {
           if (exp[key] == null) continue;
           for (const t of collectStrings(exp[key])) {
-            if (typeof t === 'string' && t.startsWith('.')) entries.push(posix(t.replace(/^\.\//, '')));
+            if (typeof t === 'string' && t.startsWith('.')) entries.push(sourceOfTarget(posix(t.replace(/^\.\//, ''))));
           }
         }
       }
