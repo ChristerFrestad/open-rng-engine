@@ -1,7 +1,6 @@
 {
   "name": "open-rng-engine",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Open-source TypeScript RNG and mapping library for Node.js, intended to be submitted as part of a licensee's system for independent lab evaluation. Not certified. Not a validated module.",
   "keywords": [
     "random",
@@ -60,5 +59,16 @@
     "NOTICE",
     "README.md",
     "SECURITY.md"
-  ]
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ChristerFrestad/open-rng-engine.git"
+  },
+  "homepage": "https://github.com/ChristerFrestad/open-rng-engine#readme",
+  "bugs": {
+    "url": "https://github.com/ChristerFrestad/open-rng-engine/issues"
+  }
 }

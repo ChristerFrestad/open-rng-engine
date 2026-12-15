@@ -11,9 +11,9 @@
 // G4: every current devDep name@version has a G4 PASS file under verification/g4/
 // that names the package.json and package-lock.json sha256 values (HEAD and
 // worktree must equal those hashes) and records provenance present/absent.
-// A manifest change without a matching new G4 file is red. The `files` field
-// and `npm audit signatures` in CI are backlog preconditions for the first
-// packed build (do not add them to package.json while this G4 is current).
+// A manifest change without a matching new G4 file is red. The `files` allowlist
+// is now present in package.json (added with the compiled-package build, PR #19);
+// `npm audit signatures` in CI remains a backlog item.
 // G-38: verification/g4/G4-PINS.json lists {file, sha256} for each G4 file. B8
 // authenticates each G4 file against that list, requires exactly one top-level
 // `VERDICT: PASS` line (markdown-aware: fences, indented code, and blockquotes do not count),
@@ -48,10 +48,10 @@ export const EMPTY_OR_ABSENT_FIELDS = Object.freeze([
   'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'overrides',
 ]);
 export const G4_DIR = 'verification/g4';
-export const G4_TYPESCRIPT_5_9_3_SHA256 = '219b0cf8284bf4d6734ebba7764c32c040fed89ff0a09a2909078fe075665743';
-export const G4_PINNED_PACKAGE_JSON_SHA256 = '12c8d14ec7963699816688a24d2df03424e16641bef79e3a01f007b3e5ad8c3a';
-export const G4_PINNED_PACKAGE_LOCK_SHA256 = 'c694ed58401c2708e9c2dfd7732c8d379915b0d3d841faf08019f7389fca8e5c';
-export const G4_PINS_JSON_SHA256 = '54ec001eee21b24462e23e6e8566e90783c68968d1a92a405c84d7abb23958c5';
+export const G4_TYPESCRIPT_5_9_3_SHA256 = 'c4f0ce8605f0cc64336bc898244c9c9d8b6b14a88b9e6f1bc9672287252cd1cd';
+export const G4_PINNED_PACKAGE_JSON_SHA256 = '2c140b65df100e44cb72e5ee746fd9ccef4491530e11def9e7be0d35a64ea085';
+export const G4_PINNED_PACKAGE_LOCK_SHA256 = '94b7be8acf65bfee07699e90971a6dc8e2052d2735176dd7fcbd69ef7388dbcc';
+export const G4_PINS_JSON_SHA256 = '935598348c697dc87c648c9475f671fc5e48dd884bb3bb979a19bd522d157a50';
 export const ENGINE_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
 export function sha256Hex(buf) {
@@ -919,7 +919,7 @@ export function selfTest() {
     if (scanRoot(ctl).some((h) => /does not match the pinned digest/.test(h))) {
       fails.push('G-44a: default gate ran the pins check on a scratch root');
     }
-    if (fileSha256(join(ENGINE_ROOT, G4_PINS_REL)) !== '54ec001eee21b24462e23e6e8566e90783c68968d1a92a405c84d7abb23958c5') {
+    if (fileSha256(join(ENGINE_ROOT, G4_PINS_REL)) !== '935598348c697dc87c648c9475f671fc5e48dd884bb3bb979a19bd522d157a50') {
       fails.push('G-44a: real G4-PINS.json does not match the self-test digest literal');
     }
     const pinsHits = checkG4PinsFileSha(ctl, [], { force: true });
