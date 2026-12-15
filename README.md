@@ -6,13 +6,13 @@ open-rng-engine is a small, dependency-free Node.js library for unbiased random 
 
 ## Install
 
-The package is not yet published to npm. Once it is, install it with:
+Install from npm:
 
 ```sh
 npm install open-rng-engine
 ```
 
-Until then, build it from this repository:
+To build it from this repository instead:
 
 ```sh
 git clone https://github.com/ChristerFrestad/open-rng-engine.git
@@ -22,7 +22,7 @@ npm run build
 npm pack
 ```
 
-Then install the resulting `open-rng-engine-0.0.0.tgz` in your project with `npm install /path/to/open-rng-engine-0.0.0.tgz`.
+Then install the resulting `open-rng-engine-0.1.0.tgz` in your project with `npm install /path/to/open-rng-engine-0.1.0.tgz`.
 
 ## Requirements
 
@@ -93,7 +93,7 @@ All three extend `Error` and are exported from the package root.
 
 ## Status
 
-Pre-release (pre-alpha). Nothing has been released, and the package is not yet on npm.
+Version 0.1.0 is a pre-release (pre-alpha).
 
 - The four core functions and the three error classes are implemented, built to JavaScript with type declarations, and covered by the repository's tests.
 - The statistical evidence work (showing the distribution of outcomes against reference tests) is ongoing and not complete.

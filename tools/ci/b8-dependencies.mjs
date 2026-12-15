@@ -11,9 +11,9 @@
 // G4: every current devDep name@version has a G4 PASS file under verification/g4/
 // that names the package.json and package-lock.json sha256 values (HEAD and
 // worktree must equal those hashes) and records provenance present/absent.
-// A manifest change without a matching new G4 file is red. The `files` field
-// and `npm audit signatures` in CI are backlog preconditions for the first
-// packed build (do not add them to package.json while this G4 is current).
+// A manifest change without a matching new G4 file is red. The `files` allowlist
+// is now present in package.json (added with the compiled-package build, PR #19);
+// `npm audit signatures` in CI remains a backlog item.
 // G-38: verification/g4/G4-PINS.json lists {file, sha256} for each G4 file. B8
 // authenticates each G4 file against that list, requires exactly one top-level
 // `VERDICT: PASS` line (markdown-aware: fences, indented code, and blockquotes do not count),

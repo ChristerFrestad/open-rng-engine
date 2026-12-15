@@ -13,10 +13,10 @@ jobs:
     name: build + check:ph0
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.22.1
       - name: runner layout expected by the entropy backstop child policy (no guard is changed)
@@ -62,10 +62,10 @@ jobs:
           - shard: rest
             files: test/b4-inputs.test.mjs test/claims-lint.test.mjs test/decision-rule.test.mjs test/dt-mc.test.mjs test/dt-screen.test.mjs test/entropy-backstop.test.mjs test/entropy-exports.test.mjs test/g39-child-policy.test.mjs test/g43-predicate-reword.test.mjs test/harness-preconditions.test.mjs test/integer-range.test.mjs test/integer-zeroize.test.mjs test/labkit-calibration.test.mjs test/license-guard.test.mjs test/qiu05-stance.test.mjs test/replay-mutants.test.mjs test/replay-randomBytes.test.mjs test/rule22-exports-map.test.mjs test/rule22-qr33-mutants.test.mjs test/rule24-module-graph.test.mjs test/rule40.test.mjs test/rule46-gitattributes.test.mjs test/sample.test.mjs test/shuffle.test.mjs test/src1-shuffle-order.test.mjs test/typecheck.test.mjs test/weighted-pick.test.mjs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.22.1
       - name: runner layout expected by the entropy backstop child policy (no guard is changed)
