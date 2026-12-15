@@ -147,6 +147,9 @@ export function shuffleWithFill<T>(items: readonly T[], fill: FillBuffer): T[] {
   }
   for (let i = n - 1; i >= 1; i--) {
     const j = integerWithFill(0, i + 1, fill);
+    // splice is used instead of index writes (out[i] = ...): rule 27 forbids variable-key
+    // element writes in core src, and splice(k, 1, x) deletes and inserts the same count,
+    // so it does not shift elements and is O(1) per step.
     const atI = out.splice(i, 1, ...out.slice(j, j + 1));
     out.splice(j, 1, ...atI);
   }

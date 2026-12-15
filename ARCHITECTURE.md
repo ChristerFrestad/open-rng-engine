@@ -1,6 +1,6 @@
 # Architecture
 
-Version 0.1.0 is published on npm as a pre-release. The statistical evidence work is still open.
+Version 0.1.1 is a pre-release (0.1.0 was the first version published on npm). The statistical evidence work is still open.
 
 open-rng-engine produces unbiased random outcomes (bounded integers, shuffles, samples and weighted picks) from the platform cryptographic random source. This document describes the data flow from that source to the returned result, so it can be followed without reading the source first.
 

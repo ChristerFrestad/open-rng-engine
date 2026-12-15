@@ -10,4 +10,4 @@ Private vulnerability reporting is enabled on the hosted repository. To report, 
 
 ## Scope
 
-Pre-release. The published version 0.1.0 (pre-release) is the supported version for security reports. The statistical evidence work is still open.
+Pre-release. The 0.1.x line is supported for security reports (latest 0.1.1, pre-release). The statistical evidence work is still open.
