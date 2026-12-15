@@ -9,7 +9,7 @@ import { G4_DIR, G4_TYPESCRIPT_5_9_3_SHA256, fileSha256 } from '../tools/ci/b8-d
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PINS_REL = `${G4_DIR}/G4-PINS.json`;
 // Literal pin (G-44a): must not be imported from the tool under test.
-const G4_PINS_JSON_SHA256 = '5f5922b280a7b2aec4fccb44d0bbf4d01a403f11c7dad2175a62b2f07895d2d0';
+const G4_PINS_JSON_SHA256 = '54ec001eee21b24462e23e6e8566e90783c68968d1a92a405c84d7abb23958c5';
 
 test('G-38: G4-PINS.json sha256 is pinned', () => {
   const buf = readFileSync(join(ROOT, PINS_REL));
