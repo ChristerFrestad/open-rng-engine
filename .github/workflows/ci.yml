@@ -11,9 +11,11 @@ permissions:
 jobs:
   build-and-checks:
     name: build + check:ph0
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
@@ -23,14 +25,9 @@ jobs:
           # repo config holds keys outside its allowlist. Remove only that key.
           git config --local --unset-all gc.auto || true
           git config --local --list
-          # Ubuntu 24.04 runners resolve ln/mkdir to uutils (/usr/lib/cargo/bin/coreutils/*), which is outside the
-          # backstop's trusted directories. Put GNU coreutils copies in /usr/local/bin (trusted) ahead on PATH.
           echo "PATH=$PATH"
           ls -l /usr/bin/ln /usr/bin/mkdir; readlink -f /usr/bin/ln /usr/bin/mkdir || true
-          sudo apt-get update -qq && sudo apt-get install -y -qq coreutils-from-gnu >/dev/null
-          for t in ln mkdir; do src=$(readlink -f /usr/bin/$t); case "$src" in *cargo*) src=$(dpkg -L coreutils-from-gnu | grep -E "/$t$" | head -1);; esac; sudo cp "$src" /usr/local/bin/$t; done
-          ls -l /usr/local/bin/ln /usr/local/bin/mkdir
-          echo "/usr/local/bin" >> "$GITHUB_PATH"
+          which ln mkdir
       - run: npm ci
       - run: npm run build
       - run: npm run check:ph0
@@ -41,7 +38,7 @@ jobs:
 
   test:
     name: test (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +63,8 @@ jobs:
             files: test/b4-inputs.test.mjs test/claims-lint.test.mjs test/decision-rule.test.mjs test/dt-mc.test.mjs test/dt-screen.test.mjs test/entropy-backstop.test.mjs test/entropy-exports.test.mjs test/g39-child-policy.test.mjs test/g43-predicate-reword.test.mjs test/harness-preconditions.test.mjs test/integer-range.test.mjs test/integer-zeroize.test.mjs test/labkit-calibration.test.mjs test/license-guard.test.mjs test/qiu05-stance.test.mjs test/replay-mutants.test.mjs test/replay-randomBytes.test.mjs test/rule22-exports-map.test.mjs test/rule22-qr33-mutants.test.mjs test/rule24-module-graph.test.mjs test/rule40.test.mjs test/rule46-gitattributes.test.mjs test/sample.test.mjs test/shuffle.test.mjs test/src1-shuffle-order.test.mjs test/typecheck.test.mjs test/weighted-pick.test.mjs
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
@@ -75,14 +74,9 @@ jobs:
           # repo config holds keys outside its allowlist. Remove only that key.
           git config --local --unset-all gc.auto || true
           git config --local --list
-          # Ubuntu 24.04 runners resolve ln/mkdir to uutils (/usr/lib/cargo/bin/coreutils/*), which is outside the
-          # backstop's trusted directories. Put GNU coreutils copies in /usr/local/bin (trusted) ahead on PATH.
           echo "PATH=$PATH"
           ls -l /usr/bin/ln /usr/bin/mkdir; readlink -f /usr/bin/ln /usr/bin/mkdir || true
-          sudo apt-get update -qq && sudo apt-get install -y -qq coreutils-from-gnu >/dev/null
-          for t in ln mkdir; do src=$(readlink -f /usr/bin/$t); case "$src" in *cargo*) src=$(dpkg -L coreutils-from-gnu | grep -E "/$t$" | head -1);; esac; sudo cp "$src" /usr/local/bin/$t; done
-          ls -l /usr/local/bin/ln /usr/local/bin/mkdir
-          echo "/usr/local/bin" >> "$GITHUB_PATH"
+          which ln mkdir
       - run: npm ci
       - name: every test file is assigned to exactly one shard
         run: |
