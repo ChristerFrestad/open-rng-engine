@@ -140,7 +140,8 @@ export function shuffleWithFill<T>(items: readonly T[], fill: FillBuffer): T[] {
   if (!Number.isSafeInteger(n) || n < 0 || n > SHUFFLE_MAX_LENGTH) {
     rangeInvalid('items length must be an integer in 0..2^32-1');
   }
-  const out: T[] = items.slice();
+  // Never call the caller's own slice (same guard as weightedPick).
+  const out: T[] = Array.prototype.slice.call(items);
   if (out.length !== n) {
     rangeInvalid('items length changed while copying');
   }

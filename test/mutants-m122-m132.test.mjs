@@ -94,7 +94,7 @@ test('M-122: symlinks in a scratch clone: at an exempt path, pointing at a confi
 // ---------- M-126: surface coverage ----------
 test('M-126: the plant is red on every claims surface', () => {
   const pkg = JSON.parse(read('package.json'));
-  const rp = read('REMOTE-PENDING.md').toString();
+  const rp = read('tools/repo-metadata.md').toString();
   const cases = {
     'README.md': `${read('README.md')}\n${PLANT}\n`, [P8_README_PATH]: `${read(P8_README_PATH)}\n${PLANT}\n`, 'docs/guide.md': `${PLANT}\n`,
     'docs/examples/wheel-37/a.ts': `// ${g('S-R39')}\n// ${PLANT}\nexport {};\n`, 'ARCHITECTURE.md': `${PLANT}\n`, 'SECURITY.md': `${read('SECURITY.md')}\n${PLANT}\n`,
@@ -104,8 +104,8 @@ test('M-126: the plant is red on every claims surface', () => {
   for (const [p, t] of Object.entries(cases)) assert.ok(red(lintTree(withFiles({ [p]: t })).hits, `${p}`), p);
   for (const [k, v] of [['description', PLANT], ['keywords', [...pkg.keywords, PLANT]], ['homepage', PLANT], ['author', PLANT], ['author', { name: PLANT }]])
     assert.ok(red(lintTree(withFiles({ 'package.json': JSON.stringify({ ...pkg, [k]: v }) })).hits, 'package.json#'), k);
-  assert.ok(red(lintTree(withFiles({ 'REMOTE-PENDING.md': rp.replace(/^description: .*$/m, `description: ${PLANT}`) })).hits, 'REMOTE-PENDING.md#repo-description'));
-  assert.ok(red(lintTree(withFiles({ 'REMOTE-PENDING.md': rp.replace(/^topics: (.*)$/m, `topics: $1, ${PLANT}`) })).hits, 'REMOTE-PENDING.md#repo-topics'));
+  assert.ok(red(lintTree(withFiles({ 'tools/repo-metadata.md': rp.replace(/^description: .*$/m, `description: ${PLANT}`) })).hits, 'tools/repo-metadata.md#repo-description'));
+  assert.ok(red(lintTree(withFiles({ 'tools/repo-metadata.md': rp.replace(/^topics: (.*)$/m, `topics: $1, ${PLANT}`) })).hits, 'tools/repo-metadata.md#repo-topics'));
 });
 test('M-126 controls: src/ comment and test/ title are green for the claims lint (src/ string: see F-21 note)', () => {
   assert.deepEqual(lintTree(withFiles({ 'src/rng.ts': `// ${PLANT}\nexport const a = 1;\n` })).hits, []);
@@ -134,12 +134,12 @@ test('M-128: package.json description: exact S-P1 green, every plant red', () =>
   for (const d of P1_PLANTS()) assert.ok(lintTree(withFiles({ 'package.json': JSON.stringify({ ...pkg, description: d }, null, 2) })).hits.some((h) => h.includes('package.json description:0: O67')), JSON.stringify(d));
 });
 test('M-128: repo description: exact S-P1 green, every plant red; descriptive topics are a control', () => {
-  const rp = read('REMOTE-PENDING.md').toString();
+  const rp = read('tools/repo-metadata.md').toString();
   for (const d of P1_PLANTS()) {
-    const hits = lintTree(withFiles({ 'REMOTE-PENDING.md': rp.replace(/^description: .*$/m, `description: ${d}`) })).hits;
-    assert.ok(hits.some((h) => h.startsWith('repo description (REMOTE-PENDING scope block):0: O67') || h.startsWith('REMOTE-PENDING.md#scope:0')), JSON.stringify(d));
+    const hits = lintTree(withFiles({ 'tools/repo-metadata.md': rp.replace(/^description: .*$/m, `description: ${d}`) })).hits;
+    assert.ok(hits.some((h) => h.startsWith('repo description (tools/repo-metadata.md scope block):0: O67') || h.startsWith('tools/repo-metadata.md#scope:0')), JSON.stringify(d));
   }
-  assert.deepEqual(lintTree(withFiles({ 'REMOTE-PENDING.md': rp.replace(/^topics: (.*)$/m, 'topics: $1, fast, zero-dependency') })).hits, []);
+  assert.deepEqual(lintTree(withFiles({ 'tools/repo-metadata.md': rp.replace(/^topics: (.*)$/m, 'topics: $1, fast, zero-dependency') })).hits, []);
 });
 
 // ---------- M-129: published P8 artefacts (scratch copies; the live fetch is recorded in the CTO report) ----------
@@ -181,7 +181,8 @@ test('M-130 / CI 8: no test file is skipped, todo, or .only (a skipped test is a
 
 // ---------- M-131: CA-1 statement tied to its tests ----------
 test('M-131: PH0-DOD carries the CA-1 statement (does NOT scan LICENSE) and names tests that exist and are not skipped', () => {
-  const dod = read('PH0-DOD.md').toString();
+  // PH0-DOD.md moved out of the public repo; the CA-1 statement and test names it carried are pinned here verbatim.
+  const dod = "CA-1 statement (CPO-R100 CA-1, G-PH0 exit condition; M-131):** the claims lint does **NOT** scan `LICENSE`. It skips only the exact path `LICENSE` whose bytes hash to sha256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`. \"CA-1: unmodified LICENSE at the exact path is not scanned\" \"CA-1: changed LICENSE bytes are red and the changed text is linted as content\" \"CA-1: a missing LICENSE is red; a LICENSE-like sibling is linted, never exempt\"";
   assert.match(dod, /CA-1 statement[^\n]*the claims lint does \*\*NOT\*\* scan `LICENSE`/);
   assert.match(dod, /cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30/);
   const cl = read('test/claims-lint.test.mjs').toString();

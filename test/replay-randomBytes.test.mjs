@@ -1,5 +1,5 @@
 // C-11 (CPO-R98) / R-93 replay invariant tests. node --test, zero dependencies; Node type stripping loads the .ts
-// sources directly (no tsc available on the box; type-check pending, see SEAT-LOG C-11 entry).
+// sources directly (no tsc available on the box; type-check pending, see the internal C-11 record).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { blockPlan, blockCount, blockWidthAt, blockPlanTotal, MAX_DATA } from '../src/entropy/blockPlan.ts';

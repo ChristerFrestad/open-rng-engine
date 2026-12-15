@@ -1,7 +1,7 @@
 // R-56 pinned `blockPlan(n)` (PLAN L164; cto-g1-spec.md §5.1). Pure, SHARED, no imports, no state.
 // MAX_DATA = 65,520 (= 65,536 - 16). While remaining > 0: data = min(remaining, MAX_DATA); fetch data + 16
 // (the last 16 bytes are the fingerprint: never returned, logged or reused). Each width is in 17..65,536.
-// Σ widths = n + 16·⌈n / 65520⌉ (checked against PLAN L164 before coding; see SEAT-LOG C-11 entry).
+// Σ widths = n + 16·⌈n / 65520⌉ (checked against PLAN L164 before coding; see the internal C-11 record).
 // n ≥ 1 (PLAN L605): n = 0, non-integers and unsafe integers are RANGE_INVALID (no plan, no evidence).
 
 export const MAX_DATA = 65520;

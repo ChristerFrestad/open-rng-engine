@@ -1,6 +1,6 @@
 # Security policy
 
-Status: stub (PH0).
+Status: pre-release.
 
 ## Reporting a vulnerability
 
@@ -10,4 +10,4 @@ Private vulnerability reporting is enabled on the hosted repository. To report, 
 
 ## Scope
 
-Pre-alpha. There is no released code, so no version is supported yet. Supported versions will be listed here before the first release.
+Pre-release. The published version 0.1.0 (pre-release) is the supported version for security reports. The statistical evidence work is still open.
