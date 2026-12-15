@@ -17,6 +17,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
+      - name: runner layout expected by the entropy backstop child policy (no guard is changed)
+        run: |
+          # actions/checkout writes "gc.auto = 0" into .git/config; the backstop refuses git children when the
+          # repo config holds keys outside its allowlist. Remove only that key.
+          git config --local --unset-all gc.auto || true
+          git config --local --list
+          # Ubuntu 24.04 runners resolve ln/mkdir to uutils (/usr/lib/cargo/bin/coreutils/*), which is outside the
+          # backstop's trusted directories. Put GNU coreutils copies in /usr/local/bin (trusted) ahead on PATH.
+          echo "PATH=$PATH"
+          ls -l /usr/bin/ln /usr/bin/mkdir; readlink -f /usr/bin/ln /usr/bin/mkdir || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq coreutils-from-gnu >/dev/null
+          for t in ln mkdir; do src=$(readlink -f /usr/bin/$t); case "$src" in *cargo*) src=$(dpkg -L coreutils-from-gnu | grep -E "/$t$" | head -1);; esac; sudo cp "$src" /usr/local/bin/$t; done
+          ls -l /usr/local/bin/ln /usr/local/bin/mkdir
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
       - run: npm ci
       - run: npm run build
       - run: npm run check:ph0
@@ -55,6 +69,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
+      - name: runner layout expected by the entropy backstop child policy (no guard is changed)
+        run: |
+          # actions/checkout writes "gc.auto = 0" into .git/config; the backstop refuses git children when the
+          # repo config holds keys outside its allowlist. Remove only that key.
+          git config --local --unset-all gc.auto || true
+          git config --local --list
+          # Ubuntu 24.04 runners resolve ln/mkdir to uutils (/usr/lib/cargo/bin/coreutils/*), which is outside the
+          # backstop's trusted directories. Put GNU coreutils copies in /usr/local/bin (trusted) ahead on PATH.
+          echo "PATH=$PATH"
+          ls -l /usr/bin/ln /usr/bin/mkdir; readlink -f /usr/bin/ln /usr/bin/mkdir || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq coreutils-from-gnu >/dev/null
+          for t in ln mkdir; do src=$(readlink -f /usr/bin/$t); case "$src" in *cargo*) src=$(dpkg -L coreutils-from-gnu | grep -E "/$t$" | head -1);; esac; sudo cp "$src" /usr/local/bin/$t; done
+          ls -l /usr/local/bin/ln /usr/local/bin/mkdir
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
       - run: npm ci
       - name: every test file is assigned to exactly one shard
         run: |
