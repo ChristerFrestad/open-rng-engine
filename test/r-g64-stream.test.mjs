@@ -464,9 +464,17 @@ test('N-PV-1: PROOF-VIEWS-EQUAL binds the bare proof view by the hook-recorded p
 // and the other three loaded shas, stays byte-identical. The golden file is not re-recorded.
 // Old -> new: src digest fc6cc4f4bd53ef42c6900d579dfa27e653af0914b0be8e4a9f6ff62668d45c0e -> R8_SRC_DIGEST;
 // src/entropy/index.ts 91f08be8ac4f304b65de9f4dd70201aff4affe511a2670508b903f58a398c3ca -> R8_ENTROPY_SHA.
-const R8_SRC_DIGEST = 'd9f4cece218863d9179c06dad961649b64acb536eb567c6ba2029f37c20b446b';
+const R8_SRC_DIGEST = '4a83c59a5cf386e7dde3863d6aa782ba41a517e5a7525844646df96eed5baeaa';
 const R8_ENTROPY_SHA = 'cc5e56ac120597059d19354b400fff3dd636b8edb50bea685c51ab8f7059b46e';
 const A9_ENTROPY = 'src/entropy/index.ts';
+// A10 (CoS decision 2026-12-16, control seat): the F-002 correctness fix (shuffle copies through
+// Array.prototype.slice.call) changes src/mapping/index.ts, whose sha256 is the third entry of H.loaded in the golden
+// (otherwise defined as the 9b7a1d8 shape). A10 is a typed substitution for exactly that one entry, as strict as A9: 64
+// lowercase hex, equals an independent recompute over this tree's bytes, equals the pinned literal, closed set (no other
+// loaded entry is ever substituted). Old -> new: 39e56146ed6db322c26c7eaf63b3ed05678ca38d4cda4b3469ceb7dd08ceeac2 (the golden
+// value, reproduced by the recompute on main af77e74's tree) -> R8_MAPPING_SHA. A9 and M88 are unchanged.
+const R8_MAPPING_SHA = 'db3e960fb81236eff3dcff5ae0bb04226a1c0d47110f3df88517d80e77cdbfc8';
+const A10_MAPPING = 'src/mapping/index.ts';
 const A9_HEX = /^[0-9a-f]{64}$/;
 function a9Recompute(root) {
   const files = [];
@@ -474,12 +482,14 @@ function a9Recompute(root) {
   dfs('src');
   const h = createHash('sha256');
   let entropy = null;
+  let mapping = null;
   for (const r of files) {
     const s = createHash('sha256').update(readFileSync(join(root, r))).digest('hex');
     if (r === A9_ENTROPY) entropy = s;
+    if (r === A10_MAPPING) mapping = s;
     h.update(`${r}\0${s}\n`);
   }
-  return { src: h.digest('hex'), entropy };
+  return { src: h.digest('hex'), entropy, mapping };
 }
 function a9Check(v, recomputed, pin, label) {
   assert.match(String(v), A9_HEX, `A9(a) ${label} is 64 lowercase hex`);
@@ -494,14 +504,18 @@ function a9Apply(h, t, gold, rc) {
   assert.equal(h.src_before, t.src_after, 'A9(b) H.src_before === T.src_after');
   assert.ok(Array.isArray(h.loaded) && h.loaded.length > 1 && h.loaded[1][0] === A9_ENTROPY, 'A9 entropy entry is H.loaded[1]');
   a9Check(h.loaded[1][1], rc.entropy, R8_ENTROPY_SHA, 'H.loaded[src/entropy/index.ts]');
-  const loaded = h.loaded.map(([p, s]) => (p === A9_ENTROPY ? [p, gold.H.loaded.find(([q]) => q === p)[1]] : [p, s]));
+  const loadedA9 = h.loaded.map(([p, s]) => (p === A9_ENTROPY ? [p, gold.H.loaded.find(([q]) => q === p)[1]] : [p, s]));
+  // A10: exactly the src/mapping/index.ts entry, at index 2, same checks as A9 (a9Check = hex, recompute, pin).
+  assert.ok(h.loaded.length > 2 && h.loaded[2][0] === A10_MAPPING, 'A10 mapping entry is H.loaded[2]');
+  a9Check(h.loaded[2][1], rc.mapping, R8_MAPPING_SHA, 'H.loaded[src/mapping/index.ts]');
+  const loaded = loadedA9.map(([p, s]) => (p === A10_MAPPING ? [p, gold.H.loaded.find(([q]) => q === p)[1]] : [p, s]));
   return { H: { ...h, src_before: gold.H.src_before, loaded }, T: { ...t, src_after: gold.T.src_after } };
 }
 test('A9 (int-v8 r8): typed src-digest substitution, closed to three values, recompute and pin enforced', () => {
   const g = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/a25-2-launcher-shape-9b7a1d8.json'), 'utf8'));
   const gold = { H: JSON.parse(g.H), T: JSON.parse(g.T) };
-  const rc = { src: R8_SRC_DIGEST, entropy: R8_ENTROPY_SHA };
-  const live = () => { const h = structuredClone(gold.H), t = structuredClone(gold.T); h.src_before = R8_SRC_DIGEST; t.src_after = R8_SRC_DIGEST; h.loaded[1][1] = R8_ENTROPY_SHA; return { h, t }; };
+  const rc = { src: R8_SRC_DIGEST, entropy: R8_ENTROPY_SHA, mapping: R8_MAPPING_SHA };
+  const live = () => { const h = structuredClone(gold.H), t = structuredClone(gold.T); h.src_before = R8_SRC_DIGEST; t.src_after = R8_SRC_DIGEST; h.loaded[1][1] = R8_ENTROPY_SHA; h.loaded[2][1] = R8_MAPPING_SHA; return { h, t }; };
   // Positive: the r8 values substitute back to the golden exactly.
   { const { h, t } = live(); const out = a9Apply(h, t, gold, rc); assert.equal(JSON.stringify(out.H), g.H, 'A9 positive H'); assert.equal(JSON.stringify(out.T), g.T, 'A9 positive T'); }
   // Closed set: a non-A9 loaded sha (src/index.ts) is never substituted, so it still differs from the golden.
@@ -517,7 +531,31 @@ test('A9 (int-v8 r8): typed src-digest substitution, closed to three values, rec
   { const { h, t } = live(); const x = 'f'.repeat(64); h.src_before = t.src_after = x;
     assert.throws(() => a9Apply(h, t, gold, { src: x, entropy: R8_ENTROPY_SHA }), /A9\(c\) H\.src_before/, 'A9(c) pin holds when the recompute agrees'); }
 });
-test('CTO (1) on helper.loaded(): the real helper\'s launcher-facing output for the fixed fixture is byte-identical to 9b7a1d8 except the closed allowlist ALLOW (A1-A9)', async (t) => {
+test('A10 (F-002, CoS 2026-12-16): typed src/mapping/index.ts substitution, closed to that one entry, recompute and pin enforced', () => {
+  const g = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/a25-2-launcher-shape-9b7a1d8.json'), 'utf8'));
+  const gold = { H: JSON.parse(g.H), T: JSON.parse(g.T) };
+  const rc = { src: R8_SRC_DIGEST, entropy: R8_ENTROPY_SHA, mapping: R8_MAPPING_SHA };
+  const live = () => { const h = structuredClone(gold.H), t = structuredClone(gold.T); h.src_before = R8_SRC_DIGEST; t.src_after = R8_SRC_DIGEST; h.loaded[1][1] = R8_ENTROPY_SHA; h.loaded[2][1] = R8_MAPPING_SHA; return { h, t }; };
+  // Positive: with the r8 values and the A10 mapping value, everything substitutes back to the golden exactly.
+  { const { h, t } = live(); const out = a9Apply(h, t, gold, rc); assert.equal(JSON.stringify(out.H), g.H, 'A10 positive H'); assert.equal(JSON.stringify(out.T), g.T, 'A10 positive T'); }
+  // Recompute and pin: a well-formed 64-hex value that is neither the recompute nor the pin is refused.
+  { const { h, t } = live(); h.loaded[2][1] = 'c'.repeat(64);
+    let threw = null; try { a9Apply(h, t, gold, rc); } catch (e) { threw = e; }
+    assert.ok(threw && /A9\((b|c)\) H\.loaded\[src\/mapping\/index\.ts\]/.test(threw.message), 'A10 tampered 64-hex mapping sha refused'); }
+  // The golden value of the mapping entry is NOT accepted as live: the live value must be the pinned one (the file changed).
+  { const { h, t } = live(); h.loaded[2][1] = gold.H.loaded[2][1];
+    assert.throws(() => a9Apply(h, t, gold, rc), /A9\(b\) H\.loaded\[src\/mapping\/index\.ts\]/, 'A10 stale golden mapping sha is refused'); }
+  // Closed set: the other loaded entries (src/index.ts, src/errors.ts) are never substituted.
+  { const { h, t } = live(); h.loaded[3][1] = 'e'.repeat(64); const out = a9Apply(h, t, gold, rc); assert.equal(out.H.loaded[3][1], 'e'.repeat(64), 'A10 closed: src/errors.ts sha is never substituted'); }
+  { const { h, t } = live(); h.loaded[0][1] = 'd'.repeat(64); const out = a9Apply(h, t, gold, rc); assert.equal(out.H.loaded[0][1], 'd'.repeat(64), 'A10 closed: src/index.ts sha is never substituted'); }
+  // The pin alone (recompute agrees with a different file): a changed mapping byte fails A10's pin.
+  { const { h, t } = live(); const x = 'b'.repeat(64); h.loaded[2][1] = x;
+    assert.throws(() => a9Apply(h, t, gold, { ...rc, mapping: x }), /A9\(c\) H\.loaded\[src\/mapping\/index\.ts\]/, 'A10(c) pin holds when the recompute agrees'); }
+  // Not hex: refused by the format check.
+  { const { h, t } = live(); h.loaded[2][1] = 'Z'.repeat(64);
+    assert.throws(() => a9Apply(h, t, gold, rc), /A9\(a\) H\.loaded\[src\/mapping\/index\.ts\]/, 'A10(a) hex check'); }
+});
+test('CTO (1) on helper.loaded(): the real helper\'s launcher-facing output for the fixed fixture is byte-identical to 9b7a1d8 except the closed allowlist ALLOW (A1-A10)', async (t) => {
   const gold = join(ROOT, 'test/fixtures/a25-2-launcher-shape-9b7a1d8.json');
   assert.ok(existsSync(gold), 'GOLDEN-MISSING: record it from a 9b7a1d8 checkout with tools/ci/a25-2-launcher-shape.mjs');
   const { launcherShape } = await import(pathToFileURL(join(ROOT, 'tools/ci/a25-2-launcher-shape.mjs')).href);

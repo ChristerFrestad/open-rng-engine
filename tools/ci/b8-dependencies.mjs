@@ -48,10 +48,10 @@ export const EMPTY_OR_ABSENT_FIELDS = Object.freeze([
   'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'overrides',
 ]);
 export const G4_DIR = 'verification/g4';
-export const G4_TYPESCRIPT_5_9_3_SHA256 = 'c4f0ce8605f0cc64336bc898244c9c9d8b6b14a88b9e6f1bc9672287252cd1cd';
-export const G4_PINNED_PACKAGE_JSON_SHA256 = '2c140b65df100e44cb72e5ee746fd9ccef4491530e11def9e7be0d35a64ea085';
-export const G4_PINNED_PACKAGE_LOCK_SHA256 = '94b7be8acf65bfee07699e90971a6dc8e2052d2735176dd7fcbd69ef7388dbcc';
-export const G4_PINS_JSON_SHA256 = '935598348c697dc87c648c9475f671fc5e48dd884bb3bb979a19bd522d157a50';
+export const G4_TYPESCRIPT_5_9_3_SHA256 = '8dd1c539a1243fe712f1510656bd1d8f90b4fb5a47df89980d29da2c6db3e372';
+export const G4_PINNED_PACKAGE_JSON_SHA256 = 'baae1128047aa074a87a0bfebb4ea14c51c06c2bfdb3c3a9ea094047af7da989';
+export const G4_PINNED_PACKAGE_LOCK_SHA256 = 'ff3a6befb3e52834904648f41028476ce04dd84540ff8cad928ee96e2fa04ef2';
+export const G4_PINS_JSON_SHA256 = '7448aa846f695cebdee20c43903a989820f1fa22c4ac4b3dfdac43c86e8c26e7';
 export const ENGINE_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
 export function sha256Hex(buf) {
@@ -919,7 +919,7 @@ export function selfTest() {
     if (scanRoot(ctl).some((h) => /does not match the pinned digest/.test(h))) {
       fails.push('G-44a: default gate ran the pins check on a scratch root');
     }
-    if (fileSha256(join(ENGINE_ROOT, G4_PINS_REL)) !== '935598348c697dc87c648c9475f671fc5e48dd884bb3bb979a19bd522d157a50') {
+    if (fileSha256(join(ENGINE_ROOT, G4_PINS_REL)) !== '7448aa846f695cebdee20c43903a989820f1fa22c4ac4b3dfdac43c86e8c26e7') {
       fails.push('G-44a: real G4-PINS.json does not match the self-test digest literal');
     }
     const pinsHits = checkG4PinsFileSha(ctl, [], { force: true });

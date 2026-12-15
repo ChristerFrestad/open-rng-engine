@@ -209,3 +209,38 @@ test('sparse input (HoQ A14 NIT, documented): a moved hole becomes explicit unde
   assert.deepEqual([0, 1, 2, 3, 4].map((i) => i in moved), [true, true, true, true, true]);
   assert.equal(moved.filter((x) => x === undefined).length, 2);
 });
+
+// F-002: shuffle must copy through Array.prototype.slice, never through a caller-owned slice.
+test('F-002: a caller-owned slice on the input is never called; result is a permutation of the real elements', () => {
+  const input = [1, 2, 3, 4, 5];
+  let called = 0;
+  Object.defineProperty(input, 'slice', { value: () => { called += 1; return [1, 1, 3]; }, enumerable: false });
+  for (let r = 0; r < 50; r++) {
+    const out = shuffle(input);
+    assert.equal(out.length, 5);
+    assert.deepEqual([...out].sort((a, b) => a - b), [1, 2, 3, 4, 5]);
+  }
+  assert.equal(called, 0);
+  assert.deepEqual([...input], [1, 2, 3, 4, 5]);
+});
+
+test('F-002: a caller-owned slice that throws does not affect shuffle or shuffleWithFill', () => {
+  const input = ['a', 'b', 'c'];
+  Object.defineProperty(input, 'slice', { value: () => { throw new Error('own slice called'); } });
+  const out = shuffle(input);
+  assert.deepEqual([...out].sort(), ['a', 'b', 'c']);
+  const fixed = shuffleWithFill(input, (t) => t.fill(0));
+  assert.deepEqual(fixed, ['b', 'c', 'a']);
+});
+
+test('F-002: sparse input handling is unchanged when the input carries its own slice', () => {
+  const tape = (vals) => { let i = 0; return (t) => { t.fill(0); t[t.length - 1] = vals[i++]; return t; }; };
+  const kept = [, 2, , 4, 5];
+  Object.defineProperty(kept, 'slice', { value: () => [9, 9, 9, 9, 9] });
+  const out = shuffleWithFill(kept, tape([4, 3, 2, 1]));
+  assert.equal(out.length, 5);
+  assert.equal(0 in out, false);
+  assert.equal(2 in out, true);
+  assert.equal(out[2], undefined);
+  assert.equal(out[1], 2);
+});

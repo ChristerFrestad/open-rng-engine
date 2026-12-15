@@ -150,10 +150,10 @@ test('M-116: package.json description must equal S-P1 exactly (prefix, suffix, w
     assert.ok(hits.some((h) => h.includes('package.json description:0: O67-p1-presence')), d);
   }
 });
-test('F-17: repo description in the REMOTE-PENDING scope block must equal S-P1 exactly', () => {
-  const rp = read('REMOTE-PENDING.md').toString();
-  const hits = lintTree(withFile('REMOTE-PENDING.md', rp.replace(`description: ${g('S-P1')}`, `description: ${g('S-P1')} Pre-alpha.`))).hits;
-  assert.ok(hits.some((h) => h.includes('repo description (REMOTE-PENDING scope block):0: O67-p1-presence')), hits.join('\n'));
+test('F-17: repo description in the tools/repo-metadata.md scope block must equal S-P1 exactly', () => {
+  const rp = read('tools/repo-metadata.md').toString();
+  const hits = lintTree(withFile('tools/repo-metadata.md', rp.replace(`description: ${g('S-P1')}`, `description: ${g('S-P1')} Pre-alpha.`))).hits;
+  assert.ok(hits.some((h) => h.includes('repo description (tools/repo-metadata.md scope block):0: O67-p1-presence')), hits.join('\n'));
 });
 test('F-22: the local P8 reserved npm README is tracked and carries S-P1; without it the tree is red', () => {
   const m = tracked();

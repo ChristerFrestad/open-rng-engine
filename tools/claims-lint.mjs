@@ -2,7 +2,7 @@
 // Shared claims lint (PLAN R-16 / B10 / QIU-07 / RQ-FC-13; quality v5.5.4 CI 9, CI 36, CI 46). Zero dependencies.
 // Scope (CPO-R100 F-16): claims surfaces ONLY: README*.md (any tracked, outside src/ and test/), docs/**, ARCHITECTURE*.md,
 // SECURITY.md, NOTICE, release notes / CHANGELOG, package.json description + keywords, and the intended GitHub repo
-// description/topics in REMOTE-PENDING.md between the CLAIMS-LINT-SCOPE markers. src/ and test/ are out of scope.
+// description/topics in tools/repo-metadata.md between the CLAIMS-LINT-SCOPE markers. src/ and test/ are out of scope.
 // LICENSE is NOT scanned (CPO-R97b (3), CPO-R99 LF-3, CPO-R100 CA-1): it is excluded by exact path 'LICENSE' plus
 // sha256 cfc7749b…; if its bytes change the lint is red and the changed LICENSE is linted as content.
 // Usage:  node tools/claims-lint.mjs                 -> lint the repo scope (exit 1 on any hit, 2 on a config error)
@@ -350,11 +350,11 @@ export function p1Presence(files) {
   let desc = null;
   try { desc = pkg === null ? null : JSON.parse(pkg).description; } catch { desc = null; }
   out.push({ surface: 'package.json description', ok: desc === s, detail: desc === s ? 'equals S-P1' : 'does not equal S-P1 exactly' });
-  const rp = text('REMOTE-PENDING.md');
+  const rp = text('tools/repo-metadata.md');
   const blk = rp && rp.match(/<!-- CLAIMS-LINT-SCOPE:BEGIN -->\n([\s\S]*?)<!-- CLAIMS-LINT-SCOPE:END -->/);
   const dl = blk ? blk[1].split('\n').find((l) => l.startsWith('description: ')) : null;
   const rdesc = dl ? dl.slice('description: '.length) : null;
-  out.push({ surface: 'repo description (REMOTE-PENDING scope block)', ok: rdesc === s, detail: rdesc === s ? 'equals S-P1' : 'does not equal S-P1 exactly' });
+  out.push({ surface: 'repo description (tools/repo-metadata.md scope block)', ok: rdesc === s, detail: rdesc === s ? 'equals S-P1' : 'does not equal S-P1 exactly' });
   return out;
 }
 
@@ -413,19 +413,19 @@ export function lintTree(files, built = new Map(), { symlinks = new Set() } = {}
     if (/\.d\.[mc]?ts$/.test(p)) hits.push(...lintText(p, b.toString('utf8')));
     else if (/\.[mc]?js$/.test(p)) hits.push(...lintCode(p, b.toString('utf8')));
   }
-  const rp = files.get('REMOTE-PENDING.md');
+  const rp = files.get('tools/repo-metadata.md');
   if (rp) {
     const m = rp.toString('utf8').match(/<!-- CLAIMS-LINT-SCOPE:BEGIN -->([\s\S]*?)<!-- CLAIMS-LINT-SCOPE:END -->/);
-    if (!m) hits.push('REMOTE-PENDING.md:0: CONFIG: no CLAIMS-LINT-SCOPE block');
+    if (!m) hits.push('tools/repo-metadata.md:0: CONFIG: no CLAIMS-LINT-SCOPE block');
     else {
       // Field values are linted as values (like package.json): `description: <value>` / `topics: a, b, c`.
       scoped++;
       const fields = m[1].split('\n').filter((l) => l.trim() !== '');
       for (const l of fields) {
         const fm = /^(description|topics): (.*)$/.exec(l);
-        if (!fm) { hits.push(`REMOTE-PENDING.md#scope:0: CONFIG: unexpected scope-block line ${JSON.stringify(l.slice(0, 40))}`); continue; }
+        if (!fm) { hits.push(`tools/repo-metadata.md#scope:0: CONFIG: unexpected scope-block line ${JSON.stringify(l.slice(0, 40))}`); continue; }
         const vals = fm[1] === 'topics' ? fm[2].split(', ') : [fm[2]];
-        hits.push(...lintText(`REMOTE-PENDING.md#repo-${fm[1]}`, vals.join('\n')));
+        hits.push(...lintText(`tools/repo-metadata.md#repo-${fm[1]}`, vals.join('\n')));
       }
     }
   }
