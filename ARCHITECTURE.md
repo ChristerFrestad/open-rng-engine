@@ -63,13 +63,13 @@ Each attempt allocates its own target buffer. In a `finally` block, before the r
 
 - Accepts an array of length 0 to `2^32 - 1`; otherwise throws `RngRangeError` before reading any bytes.
 - Copies the input (`slice`), so the input is never modified.
-- Loop from `i = n - 1` down to `1`: draw `j` uniformly from `[0, i + 1]` and swap positions `i` and `j`. Arrays of length 0 or 1 read no bytes.
+- Loop from `i = n - 1` down to `1`: draw `j` uniformly from `[0, i + 1)` and swap positions `i` and `j`. Arrays of length 0 or 1 read no bytes.
 - The swap is implemented with `splice`. It produces the same permutation as a direct element swap; for sparse inputs, a hole that is moved or rewritten becomes an explicit `undefined`.
 
 ### `sample(n, k)` (sparse Fisher-Yates, O(k) memory)
 
 - Accepts safe integers with `0 <= k <= n <= 2^32 - 1`; otherwise throws `RngRangeError`.
-- Defined as the first `k` steps of the same top-down Fisher-Yates loop over `[0, n)`: for `i = n - 1` down to `n - k`, draw `j` from `[0, i + 1]`, swap positions `i` and `j`, and output the value now at `i`.
+- Defined as the first `k` steps of the same top-down Fisher-Yates loop over `[0, n)`: for `i = n - 1` down to `n - k`, draw `j` from `[0, i + 1)`, swap positions `i` and `j`, and output the value now at `i`.
 - The virtual array is never built. A map stores only positions whose values were moved (at most k entries), so memory grows with `k`, not `n`.
 - Returns `k` distinct indices in draw order. `sample(n, n)` equals the reverse of `shuffle([0..n))` for the same draws.
 
