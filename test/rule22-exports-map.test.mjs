@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'nod
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { scanRoot, scanExports, BAD_FIXTURES, REQUIRED_EXPORT_KEYS, selfTest, uEscape, uUnescape, qr33Hit, QR33_BOUNDARY_GREEN, qr33BoundaryRed } from '../tools/ci/rule22-exports-map.mjs';
+import { DOT_TARGET, scanRoot, scanExports, BAD_FIXTURES, REQUIRED_EXPORT_KEYS, selfTest, uEscape, uUnescape, qr33Hit, QR33_BOUNDARY_GREEN, qr33BoundaryRed } from '../tools/ci/rule22-exports-map.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const STUB = join(ROOT, 'test/fixtures/ph1-stubs/rule22-exports-map.mjs');
@@ -20,8 +20,8 @@ test('rule 22: this repo is green (exports keys exactly the allowlist)', () => {
   assert.match(r.stdout, /0 finding\(s\)/);
 });
 
-test('rule 22: required keys are exactly ".", "./audited", "./package.json"', () => {
-  assert.deepEqual([...REQUIRED_EXPORT_KEYS], ['.', './audited', './package.json']);
+test('rule 22: required keys are exactly ".", "./package.json" (compiled-package build; ./audited skeleton is not a public subpath)', () => {
+  assert.deepEqual([...REQUIRED_EXPORT_KEYS], ['.', './package.json']);
 });
 
 test('G-42: tools/qr33-allow.json is empty and its sha256 is pinned as a literal', () => {
@@ -39,7 +39,7 @@ test('G-42: tools/qr33-allow.json is empty and its sha256 is pinned as a literal
 test('rule 22: --self-test is green', () => {
   const r = spawnSync(process.execPath, [TOOL, '--self-test'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /51 known-bad fixtures red, 12 controls green/);
+  assert.match(r.stdout, /56 known-bad fixtures red, 12 controls green/);
 });
 
 for (const name of Object.keys(BAD_FIXTURES)) {
@@ -49,7 +49,9 @@ for (const name of Object.keys(BAD_FIXTURES)) {
 }
 
 test('rule 22: missing exports, wildcard, ./drbg and a mapping target are red; control is green', () => withTmp((d) => {
-  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'x', exports: { '.': './src/index.ts', './audited': './src/audited/index.ts', './package.json': './package.json' } }));
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'x', exports: { '.': DOT_TARGET, './package.json': './package.json' } }));
+  mkdirSync(join(d, 'src'), { recursive: true });
+  writeFileSync(join(d, 'src/index.ts'), 'export {};\n');
   assert.deepEqual(scanRoot(d), []);
   writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'x' }));
   assert.ok(scanRoot(d).some((h) => /missing/.test(h)));
