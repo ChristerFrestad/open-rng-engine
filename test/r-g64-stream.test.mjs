@@ -464,7 +464,7 @@ test('N-PV-1: PROOF-VIEWS-EQUAL binds the bare proof view by the hook-recorded p
 // and the other three loaded shas, stays byte-identical. The golden file is not re-recorded.
 // Old -> new: src digest fc6cc4f4bd53ef42c6900d579dfa27e653af0914b0be8e4a9f6ff62668d45c0e -> R8_SRC_DIGEST;
 // src/entropy/index.ts 91f08be8ac4f304b65de9f4dd70201aff4affe511a2670508b903f58a398c3ca -> R8_ENTROPY_SHA.
-const R8_SRC_DIGEST = 'd9f4cece218863d9179c06dad961649b64acb536eb567c6ba2029f37c20b446b';
+const R8_SRC_DIGEST = '4a83c59a5cf386e7dde3863d6aa782ba41a517e5a7525844646df96eed5baeaa';
 const R8_ENTROPY_SHA = 'cc5e56ac120597059d19354b400fff3dd636b8edb50bea685c51ab8f7059b46e';
 const A9_ENTROPY = 'src/entropy/index.ts';
 const A9_HEX = /^[0-9a-f]{64}$/;
