@@ -1,0 +1,70 @@
+# Publish to npm with Trusted Publishing (OIDC). No npm token or secret is used.
+# Triggered by pushing a tag vX.Y.Z, or manually with workflow_dispatch (dry run by default).
+name: publish
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run npm publish --dry-run instead of publishing'
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.1
+          registry-url: https://registry.npmjs.org
+      - name: runner layout expected by the entropy backstop child policy (no guard is changed)
+        run: |
+          # actions/checkout writes "gc.auto = 0" into .git/config; the backstop refuses git children when the
+          # repo config holds keys outside its allowlist. Remove only that key.
+          git config --local --unset-all gc.auto || true
+          git config --local --list
+          echo "PATH=$PATH"
+          ls -l /usr/bin/ln /usr/bin/mkdir; readlink -f /usr/bin/ln /usr/bin/mkdir || true
+          which ln mkdir
+      - name: npm version supports trusted publishing (>= 11.5.1)
+        run: |
+          # Fail closed if the runner's npm is older than the version trusted publishing requires.
+          v=$(npm --version)
+          echo "npm $v, node $(node --version)"
+          if [ "$(printf '%s\n' 11.5.1 "$v" | sort -V | head -1)" != "11.5.1" ]; then
+            echo "npm $v is older than 11.5.1, which trusted publishing requires"; exit 1
+          fi
+      - name: remove token placeholder written by setup-node (trusted publishing uses OIDC only)
+        run: |
+          # setup-node with registry-url writes "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}".
+          # No token exists here; drop that line so npm authenticates only through OIDC.
+          if [ -n "$NPM_CONFIG_USERCONFIG" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
+            sed -i '/_authToken/d' "$NPM_CONFIG_USERCONFIG"
+            if grep -q '_authToken' "$NPM_CONFIG_USERCONFIG"; then echo "auth token line still present"; exit 1; fi
+          fi
+      - name: tag must match package.json version
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver=$(node -p "require('./package.json').version")
+          echo "tag $GITHUB_REF_NAME -> $tag, package.json version $ver"
+          if [ "$tag" != "$ver" ]; then echo "tag version $tag does not match package.json version $ver"; exit 1; fi
+      - run: npm ci
+      - name: npm publish --dry-run
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: npm publish --dry-run --access public
+      - name: npm publish
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+        run: npm publish --access public
