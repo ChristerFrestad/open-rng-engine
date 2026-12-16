@@ -37,6 +37,10 @@ const bsSha = createHash('sha256').update(readFileSync(join(ROOT, 'tools/ci/entr
 const backstop = fault === 'h-nomode' ? null : { mode: P.HELPER_PLAN.mode, sample_k: P.HELPER_PLAN.sample_k + (fault === 'h-k' ? 1 : 0), first_walk: P.HELPER_PLAN.first_walk, part_floor: P.HELPER_PLAN.part_floor - (fault === 'h-floor' ? 1 : 0), backstop_sha256: fault === 'h-bs' ? 'b'.repeat(64) : bsSha, grant: fault === 'h-nogrant' ? null : fault === 'h-badgrant' ? `${grant}x` : grant };
 const H = { run_id: runId, stream, rep, j: fault === 'h-j' ? j + 1 : j, calls: fault === 'h-n' ? calls + 1 : calls, src_before: fault === 'src-before' ? 'f'.repeat(64) : src.sha256, loaded, backstop, gate_leak_check: fault !== 'h-leak' };
 if (fault === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); // still running when a sibling voids
+// FLAKE-PAUSE65 (CoS 06:55): 'gate:<path>' stays silent (no H frame) until the test creates <path>, so a test decides
+// when the helper speaks instead of a 3 s real-time sleep racing the parent's ticks; <path>.up says it is running (backstop
+// loaded and proved). Bounded at 120 s (then it speaks).
+if (fault.startsWith('gate:')) { const g = fault.slice(5); const z = new Int32Array(new SharedArrayBuffer(4)); const { existsSync, writeFileSync } = await import('node:fs'); writeFileSync(`${g}.up`, ''); for (let i = 0; i < 12000 && !existsSync(g); i++) Atomics.wait(z, 0, 0, 10); }
 if (fault !== 'no-h') out(F.jsonFrame(F.FRAME.H, H));
 const n = fault === 'short' ? calls - 1 : fault === 'extra' ? calls + 1 : calls;
 const h = createHash('sha256');
@@ -47,6 +51,8 @@ for (let c = 0; c < n; c += per) {
   if (fault === 'shape' && c === 0) { if (codec.values > 1) { b[0] = b[codec.width]; } else b.fill(0xff, 0, codec.width); }
   h.update(b);
   out(fault === 'ragged' && c === 0 ? F.frame(F.FRAME.D, b.subarray(1)) : F.frame(F.FRAME.D, b));
+  if (fault.startsWith('sig-') && c === 0) process.kill(process.pid, fault.slice(4));
+  if (fault === 'heap-oom' && c === 0) { const keep = []; for (;;) keep.push(new Array(1 << 16).fill(c)); } // A25-8 L-R3-4 J2-b-helper: V8 heap-limit abort // A25-8 O-7 T-CAUSE: die by this signal mid-part
 }
 if (fault === 'garbage') out(Buffer.from([0x5a, 1, 0, 0, 0, 0]));
 const gc = fault === 't-floor' ? P.HELPER_PLAN.part_floor - 1 : 3 * Math.max(1, n) + 20000;

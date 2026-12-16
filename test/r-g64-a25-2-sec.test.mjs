@@ -144,21 +144,31 @@ test('SEC L-SEC-2b (CTO a): with the launcher\'s helper flags, SIGUSR1 to the ch
 test('SEC L-SEC-2c (int-v8): the hook-recorded child proof carries sigusr1_disabled, true only for a child started with the flag', () => {
   // The launcher reads proofs through the backstop's childProof (grantView in stream-launcher.mjs), not the raw file;
   // a dropped field there would void every header-bound part. Normal mode: the G-39 hook records each node child's proof.
+  // R11 (CoS 11:13 item 2): the proof is read while the child is ALIVE (it prints 'up' after its preload wrote the
+  // proof, then waits on stdin); after the child exits its proof dir must be gone (removed by the parent at 'exit').
   const main = [
     "import { spawn } from 'node:child_process';",
+    "import { existsSync } from 'node:fs';",
+    "import { dirname } from 'node:path';",
     "const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;",
-    'const out = {};',
-    "for (const [k, a] of [['flag', ['--disable-sigusr1', '-e', '0']], ['plain', ['-e', '0']]]) {",
-    "  const c = spawn(process.execPath, a, { stdio: 'ignore' });",
-    "  await new Promise((r) => c.once('exit', r));",
+    'const out = {}, gone = {};',
+    `const up = "process.stdout.write('up'); process.stdin.resume()";`,
+    "for (const [k, a] of [['flag', ['--disable-sigusr1', '-e', up]], ['plain', ['-e', up]]]) {",
+    "  const c = spawn(process.execPath, a, { stdio: ['pipe', 'pipe', 'ignore'] });",
+    "  await new Promise((r) => c.stdout.once('data', r));",
     '  const p = ev.childProof(c);',
+    '  const pp = ev.childProofPath(c);',
     '  out[k] = p && typeof p === "object" ? p.sigusr1_disabled : p;',
+    "  const closed = new Promise((r) => c.once('close', r)); c.stdin.end(); await closed;",
+    "  gone[k] = typeof pp === 'string' && !existsSync(dirname(pp));",
     '}',
-    "process.stdout.write(JSON.stringify(out) + '\\n');",
+    "process.stdout.write(JSON.stringify({ out, gone }) + '\\n');",
   ].join('\n') + '\n';
   const r = run({ 'm.mjs': main }, 'm.mjs', { normal: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), { flag: true, plain: false }, 'CHILDPROOF-SIGUSR1');
+  const got = JSON.parse(r.stdout);
+  assert.deepEqual(got.out, { flag: true, plain: false }, 'CHILDPROOF-SIGUSR1');
+  assert.deepEqual(got.gone, { flag: true, plain: true }, 'R11: the proof dir is removed by the parent after the child exits');
 });
 test('SEC p9/p9b (item 3): process._debugProcess and process._debugEnd exit 92 (no ws inspector)', () => {
   expect(run({ 'm.mjs': `process.debugPort = 0; process._debugProcess(process.pid);\nawait new Promise((s) => setTimeout(s, 300));\nprocess.stdout.write('pwn-debug\\n');\n` }, 'm.mjs'), 92, /process\._debugProcess refused in helper mode/);

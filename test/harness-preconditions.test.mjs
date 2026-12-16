@@ -2,7 +2,7 @@
 // TestU01 driver, archives), rule 8 / M-153 floor, rule 17(i) counts, and the mutant self-test.
 // Digest literals are held here on their own (not imported from the harness), so a changed pin in
 // verification/harness/pins.mjs and a changed pinned file are each red here.
-// Rule 8 df table (HoQ ruling: all df-null K entries): the 9 ruled entries are fixed; the rest stay open and
+// Rule 8 df table (HoQ ruling: all df-null K entries): the 9 ruled entries and the 26 wave-1 entries (CoS 21:55, J3 8c77f42) and the 26 wave-2 entries (CoS 01:09, WAVE2-CAL-RUN 3cd57783) are fixed; the rest stay open and
 // the harness is NOT-READY, which check:ph0 reports without failing and the evidence-run entry refuses.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -76,10 +76,10 @@ test('rule 17(i): expected counts are the frozen numbers', () => {
   assert.deepEqual([...counts.DIEHARDER_EXCLUDED], ['diehard_opso', 'diehard_oqso', 'diehard_dna', 'diehard_sums']);
 });
 
-test('self-test: every fixture as expected, all 81 mutants killed, none PATCH-FAILED', async () => {
+test('self-test: every fixture as expected, all 96 mutants killed, none PATCH-FAILED', async () => {
   const r = await selfTest();
   assert.deepEqual(r.fails, []);
-  assert.equal(r.mutants.length, 92);
+  assert.equal(r.mutants.length, 96); // +MU-93, MU-94 (L-R8-3, CoS 05:52), +MU-95, MU-96 (round 14 refuse-only seam)
   assert.ok(r.mutants.every((m) => m.status === 'KILLED'));
 });
 
@@ -93,27 +93,113 @@ test('check:ph0 wiring: b8 step runs the harness checks on this tree', () => {
   assert.match(out, /harness preconditions: 0 finding\(s\)/);
   // HoQ b15a2ff5: the numbers are computed from k-tests and the ruled list, not hard-coded.
   const { dfNull, fixed, open } = expectedDfCounts();
-  assert.ok(out.includes(`harness readiness: NOT-READY (rule 8 df fixed ${fixed} of ${dfNull} df-null entries, ${open} open;`), out);
+  assert.ok(out.includes(`harness readiness: ${open === 0 ? 'READY' : 'NOT-READY'} (rule 8 df fixed ${fixed} of ${dfNull} df-null entries, ${open} open;`), out);
   assert.match(readFileSync('package.json', 'utf8'), /node tools\/ci\/b8-dependencies\.mjs && node tools\/ci\/b8-dependencies\.mjs --self-test/);
 });
 
 test('no evidence data in the harness directory', () => {
   const files = execFileSync('git', ['ls-files', '--others', '--cached', '--exclude-standard', 'verification/harness'], { encoding: 'utf8' }).split('\n').filter(Boolean).sort();
-  assert.deepEqual(files, ['verification/harness/README.md', 'verification/harness/check.mjs', 'verification/harness/collector.mjs', 'verification/harness/counts.mjs', 'verification/harness/df-table.mjs', 'verification/harness/evidence-entry.mjs', 'verification/harness/evidence-helper.mjs', 'verification/harness/evidence-launcher.mjs', 'verification/harness/helper-closure.json', 'verification/harness/n-floor.mjs', 'verification/harness/pins.mjs', 'verification/harness/rc-decision.mjs', 'verification/harness/run-plan.mjs', 'verification/harness/stream-frames.mjs', 'verification/harness/stream-launcher.mjs', 'verification/harness/sts-answers.txt', 'verification/harness/tool-binaries.json', 'verification/harness/tu01-driver.c', 'verification/harness/wave1-evidence.mjs']);
+  assert.deepEqual(files, ['verification/harness/README.md', 'verification/harness/a25-8-ckpt.mjs', 'verification/harness/a25-8-events.mjs', 'verification/harness/a25-8-io.mjs', 'verification/harness/a25-8-key.mjs', 'verification/harness/a25-8-plan.mjs', 'verification/harness/a25-8-seams-prod.mjs', 'verification/harness/a25-8-stop-decision.mjs', 'verification/harness/a25-8-supervisor.mjs', 'verification/harness/a25-8-tk.mjs', 'verification/harness/a25-8-tl.mjs', 'verification/harness/a25-8-tq.mjs', 'verification/harness/a25-8-wal.mjs', 'verification/harness/check.mjs', 'verification/harness/collector.mjs', 'verification/harness/counts.mjs', 'verification/harness/df-table.mjs', 'verification/harness/evidence-entry.mjs', 'verification/harness/evidence-helper.mjs', 'verification/harness/evidence-launcher.mjs', 'verification/harness/helper-closure.json', 'verification/harness/n-floor.mjs', 'verification/harness/pins.mjs', 'verification/harness/rc-decision.mjs', 'verification/harness/run-plan.mjs', 'verification/harness/sha256-resumable.mjs', 'verification/harness/stream-frames.mjs', 'verification/harness/stream-launcher.mjs', 'verification/harness/sts-answers.txt', 'verification/harness/tool-binaries.json', 'verification/harness/tu01-driver.c', 'verification/harness/wave1-evidence.mjs']);
 });
 
 // The 9 ids HoQ ruled (b15a2ff5), held here on their own so the counts are computed independently of DF_TABLE.
 const RULED = ['shuffle/adjacency/n-52-i-0', 'shuffle/adjacency/n-52-i-1', 'shuffle/adjacency/n-52-i-25', 'shuffle/adjacency/n-52-i-50',
   'randomInt/chi2/min-0-max-2147483649', 'randomInt/chi2/min-0-max-4294967296', 'randomInt/chi2/min-0-max-4294967297',
   'randomInt/chi2/min-0-max-281474976710656', 'shuffle/chi2/lehmer-52'];
+// Wave 1 (CoS 21:55, J3 8c77f42): the 26 accepted ids and their df literals, held here on their own.
+const WAVE1 = {
+ "randomInt/coupon-collector/min-0-max-2": 26,
+ "randomInt/coupon-collector/min-1-max-7": 91,
+ "randomInt/coupon-collector/min-1-max-38": 516,
+ "randomInt/coupon-collector/min-1-max-53": 696,
+ "randomInt/coupon-collector/min-0-max-100": 1218,
+ "randomInt/coupon-collector/min-0-max-2147483649": 43,
+ "randomInt/coupon-collector/min-0-max-4294967296": 833,
+ "randomInt/coupon-collector/min-0-max-38": 528,
+ "randomInt/coupon-collector/min-0-max-54": 719,
+ "randomInt/coupon-collector/min-0-max-4294967297": 5299,
+ "randomInt/coupon-collector/min-0-max-281474976710656": 833,
+ "shuffle/coupon-collector/lehmer-52": 696,
+ "randomInt/duplicates/min-0-max-2": 18,
+ "randomInt/duplicates/min-1-max-7": 15,
+ "randomInt/duplicates/min-1-max-38": 14,
+ "randomInt/duplicates/min-1-max-53": 14,
+ "randomInt/duplicates/min-0-max-100": 21,
+ "randomInt/duplicates/min-0-max-2147483649": 15,
+ "randomInt/duplicates/min-0-max-4294967296": 22,
+ "randomInt/duplicates/min-0-max-38": 13,
+ "randomInt/duplicates/min-0-max-54": 13,
+ "randomInt/duplicates/min-0-max-4294967297": 16,
+ "randomInt/duplicates/min-0-max-281474976710656": 22,
+ "shuffle/duplicates/lehmer-52": 22,
+ "shuffle/adjacency-mod4/n-52": 31,
+ "shuffle/adjacency-div4/n-52": 16
+};
+// Wave 2 (CoS 01:09): df at evidence M = 5e8, the column of WAVE2-CAL-RUN.md (sha 3cd57783), held here on its own.
+const WAVE2 = {
+ "randomInt/runs/min-0-max-2": 1,
+ "randomInt/runs/min-1-max-7": 5,
+ "randomInt/runs/min-1-max-38": 9,
+ "randomInt/runs/min-1-max-53": 9,
+ "randomInt/runs/min-0-max-100": 10,
+ "randomInt/runs/min-0-max-2147483649": 10,
+ "randomInt/runs/min-0-max-4294967296": 10,
+ "randomInt/runs/min-0-max-38": 9,
+ "randomInt/runs/min-0-max-54": 9,
+ "randomInt/runs/min-0-max-4294967297": 10,
+ "randomInt/runs/min-0-max-281474976710656": 10,
+ "shuffle/runs/lehmer-52": 10,
+ "weightedPick/runs/weights-1-3-6": 2,
+ "randomInt/serial-correlation/min-0-max-2": 3,
+ "randomInt/serial-correlation/min-1-max-7": 35,
+ "randomInt/serial-correlation/min-1-max-38": 1368,
+ "randomInt/serial-correlation/min-1-max-53": 2703,
+ "randomInt/serial-correlation/min-0-max-100": 9999,
+ "randomInt/serial-correlation/min-0-max-2147483649": 8,
+ "randomInt/serial-correlation/min-0-max-4294967296": 4095,
+ "randomInt/serial-correlation/min-0-max-38": 1443,
+ "randomInt/serial-correlation/min-0-max-54": 2915,
+ "randomInt/serial-correlation/min-0-max-4294967297": 410880,
+ "randomInt/serial-correlation/min-0-max-281474976710656": 4095,
+ "shuffle/serial-correlation/lehmer-52": 2703,
+ "weightedPick/serial-correlation/weights-1-3-6": 8
+};
+// Waves 3 and 4 (round 14, CoS 16:27 after CONTROL-RESULT-13): the df literals of WAVE3-R12-RESULTS.json (1dc1cbb0…) and
+// WAVE4-R12-RESULTS.json (f3002d22…), held here on their own (not imported from the table).
+const WAVE3 = {
+ "randomInt/overlaps/min-0-max-2": 32768,
+ "randomInt/overlaps/min-1-max-7": 39366,
+ "randomInt/overlaps/min-1-max-38": 49284,
+ "randomInt/overlaps/min-1-max-53": 26364,
+ "randomInt/overlaps/min-0-max-100": 62500,
+ "randomInt/overlaps/min-0-max-2147483649": 39366,
+ "randomInt/overlaps/min-0-max-4294967296": 65280,
+ "randomInt/overlaps/min-0-max-38": 6498,
+ "randomInt/overlaps/min-0-max-54": 39366,
+ "randomInt/overlaps/min-0-max-4294967297": 410240,
+ "randomInt/overlaps/min-0-max-281474976710656": 65280,
+ "shuffle/overlaps/lehmer-52": 2162
+};
+const WAVE4 = {
+ "weightedPick/coupon-collector/weights-1-3-6": 114,
+ "weightedPick/duplicates/weights-1-3-6": 24,
+ "weightedPick/overlaps/weights-1-3-6": 728
+};
+const FIXED = [...RULED, ...Object.keys(WAVE1), ...Object.keys(WAVE2), ...Object.keys(WAVE3), ...Object.keys(WAVE4)];
 function expectedDfCounts() {
   const nulls = loadKTests().filter((t) => t.df === null).map((t) => t.id);
-  const fixed = nulls.filter((id) => RULED.includes(id)).length;
+  const fixed = nulls.filter((id) => FIXED.includes(id)).length;
   return { dfNull: nulls.length, fixed, open: nulls.length - fixed };
 }
 
+// The real tree is READY (76 of 76), so the refusal paths are reached through the refuse-only seam OPEN_RNG_FORCE_NOT_READY.
+async function withForcedNotReady(fn) {
+  process.env.OPEN_RNG_FORCE_NOT_READY = '1';
+  try { return await fn(); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
+}
+
 // Digest and df literals held here on their own (not imported from the table).
-const DF_DIGEST = '1ed710bfb77b8e2a6736407386e60b70401398e88603b97b172d8df1d3817e63';
+const DF_DIGEST = '6ffdca98076d7f045346db36f646862c11ef80eab8dd8712ad931cfe71a0d4fe';
 test('rule 8 df table: ruled values, digest literal, K-list sha', () => {
   const kSha = sha('verification/k-tests-v1.1.json');
   assert.equal(kSha, 'f75299de7fa063b96e2a031ec7072ed4fe34f219a4bc04e3534125b973097c4c');
@@ -121,23 +207,37 @@ test('rule 8 df table: ruled values, digest literal, K-list sha', () => {
   assert.equal(createHash('sha256').update(df.dfTableCanonical()).digest('hex'), DF_DIGEST);
   for (const i of [0, 1, 25, 50]) assert.equal(df.DF_TABLE[`shuffle/adjacency/n-52-i-${i}`], 2651);
   for (const id of ['randomInt/chi2/min-0-max-2147483649', 'randomInt/chi2/min-0-max-4294967296', 'randomInt/chi2/min-0-max-4294967297', 'randomInt/chi2/min-0-max-281474976710656', 'shuffle/chi2/lehmer-52']) assert.equal(df.DF_TABLE[id], 999);
-  assert.deepEqual(Object.keys(df.DF_TABLE).sort(), [...RULED].sort());
+  for (const [id, v] of Object.entries(WAVE1)) assert.equal(df.DF_TABLE[id], v, id);
+  for (const [id, v] of Object.entries(WAVE2)) assert.equal(df.DF_TABLE[id], v, id);
+  for (const [id, v] of Object.entries(WAVE3)) assert.equal(df.DF_TABLE[id], v, id);
+  for (const [id, v] of Object.entries(WAVE4)) assert.equal(df.DF_TABLE[id], v, id);
+  assert.deepEqual(Object.keys(df.DF_TABLE).sort(), [...FIXED].sort());
   assert.deepEqual(df.checkDfTable(loadKTests(), { kTestsSha256: kSha }), []);
 });
 
-test('rule 8 readiness: open set computed from k-tests; evidence-run entry refuses; PH0 does not fail', () => {
+test('rule 8 readiness: all 76 df fixed -> READY on the real tree; open set computed from k-tests; the refusal still fires (open df, forced seam)', () => {
   const k = loadKTests();
   const nulls = k.filter((t) => t.df === null);
   const c = expectedDfCounts();
-  assert.equal(c.fixed, RULED.length);
+  assert.equal(c.fixed, FIXED.length); assert.equal(c.fixed, 76); assert.equal(c.open, 0); assert.equal(c.dfNull, 76);
   const r = harnessReadiness();
-  assert.equal(r.ready, false);
+  assert.equal(r.ready, true);
   assert.equal(r.df.dfNull, c.dfNull);
   assert.equal(r.df.dfNull, nulls.length);
-  assert.equal(r.df.open.length, c.open);
-  assert.deepEqual(r.df.open, nulls.map((t) => t.id).filter((id) => !RULED.includes(id)));
-  assert.ok(r.df.open.every((id) => !(id in df.DF_TABLE)));
-  assert.throws(() => assertEvidenceRunReady(), (e) => e.message.includes(`harness NOT-READY: rule 8 df open for ${c.open} of ${c.dfNull} df-null entries`));
+  assert.deepEqual(r.df.open, []);
+  assert.deepEqual(nulls.map((t) => t.id).sort(), [...FIXED].sort());
+  assert.equal(assertEvidenceRunReady().ready, true);
+  // an open df is still refused: a K list with one more df-null entry has it open and is NOT-READY
+  const extra = [...k, { id: 'synthetic/df-null/0', primitive: 'randomInt', df: null }];
+  const rr = df.dfReadiness(extra);
+  assert.equal(rr.ready, false); assert.deepEqual(rr.open, ['synthetic/df-null/0']); assert.equal(rr.fixed, 76); assert.equal(rr.dfNull, 77);
+  // the refuse-only seam: it throws exactly as for an open df, and no value of it can open anything
+  withForcedNotReady(() => assert.throws(() => assertEvidenceRunReady(), /harness NOT-READY: forced by OPEN_RNG_FORCE_NOT_READY=1/));
+  for (const v of ['0', '', 'true', 'yes']) {
+    process.env.OPEN_RNG_FORCE_NOT_READY = v;
+    try { assert.equal(assertEvidenceRunReady().ready, true, v); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
+  }
+  assert.equal(process.env.OPEN_RNG_FORCE_NOT_READY, undefined);
 });
 
 test('rule 8 bins: exact BigInt probabilities, unequal for non-divisible r, Lehmer rank in BigInt', () => {
@@ -176,12 +276,12 @@ test('EG-1: collector result is accepted only when n = records = witness returns
   assert.notDeepEqual(col.checkCollected(r, k, w.count()), []);
 });
 
-test('EG-3 / G-45: no interpreter scripts in the tree; startEvidenceRun refuses while NOT-READY and opens no grant', async () => {
+test('EG-3 / G-45: no interpreter scripts in the tree; startEvidenceRun refuses while NOT-READY (forced seam) and opens no grant', async () => {
   assert.deepEqual(scriptFileFindings(), []);
   assert.match(String(scriptFileFinding('verification/harness/run.py', '')), /G-45/);
   assert.equal(scriptFileFinding('tools/ci/x.mjs', '#!/usr/bin/env node\n'), null);
   let ran = false;
-  await assert.rejects(startEvidenceRun(async () => { ran = true; }), /harness NOT-READY/);
+  await withForcedNotReady(() => assert.rejects(startEvidenceRun(async () => { ran = true; }), /harness NOT-READY/));
   assert.equal(ran, false);
 });
 
@@ -207,4 +307,24 @@ test('H-4 tu01 parser: empty, blank, hex and signed fields are malformed', () =>
   for (const p of ['0', '1', '0.5', '1.0000000000000001e-05', '2.2250738585072014e-308']) {
     assert.equal(c.parseTu01(`${head}BigCrush\traw\t0\tname\t${p}\n`).error, undefined, p);
   }
+});
+
+// L-R8-3 (CoS 05:52, CONTROL-RESULT-8 b8probe): the G-45 static scan checks the extension before reading, and a
+// read error other than ENOENT is a finding. A real tree: tools/evil.sh and tools/evil at chmod 000, tools/visible.sh.
+test('L-R8-3: a chmod-000 evil.sh is red by its extension; an unreadable extensionless file is red; a readable .sh too', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path'); const { tmpdir } = await import('node:os');
+  const d = mkdtempSync(join(tmpdir(), 'rng-l-r8-3-'));
+  try {
+    mkdirSync(join(d, 'tools'));
+    for (const n of ['evil.sh', 'evil', 'visible.sh']) writeFileSync(join(d, 'tools', n), n === 'evil' ? '#!/bin/sh\necho x\n' : 'echo x\n');
+    writeFileSync(join(d, 'tools', 'ok.mjs'), 'export {};\n');
+    chmodSync(join(d, 'tools', 'evil.sh'), 0o000); chmodSync(join(d, 'tools', 'evil'), 0o000);
+    const f = scriptFileFindings(d);
+    assert.ok(f.includes('G-45: tools/evil.sh is a .sh script (no interpreter scripts in the repo)'), f.join('\n'));
+    assert.ok(f.includes('G-45: tools/visible.sh is a .sh script (no interpreter scripts in the repo)'), f.join('\n'));
+    if (process.getuid?.() !== 0) assert.ok(f.includes('G-45: tools/evil unreadable (EACCES)'), f.join('\n'));
+    assert.equal(f.filter((x) => x.includes('ok.mjs')).length, 0);
+    const gone = scriptFileFindings(d, ['tools/gone.mjs']); assert.deepEqual(gone, [], 'ENOENT (vanished) is skipped');
+  } finally { try { chmodSync(join(d, 'tools', 'evil.sh'), 0o600); chmodSync(join(d, 'tools', 'evil'), 0o600); } catch { /* gone */ } rmSync(d, { recursive: true, force: true }); }
 });

@@ -61,6 +61,7 @@ test('G-45 spawn layer: evidence tools need an OK guard grant; interpreters are 
   for (const i of ['python3', 'python', 'perl', 'sh', 'bash', 'env', 'ruby', 'xargs', 'awk']) assert.ok(INTERPRETER.test(i), i);
   assert.throws(() => classifyChild('file', 'python3', ['-c', '1'], {}), /interpreter python3 is never spawned \(G-45\)/);
   const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;
-  await assert.rejects(ev.open(), /harness NOT-READY/);
+  process.env.OPEN_RNG_FORCE_NOT_READY = '1'; // the real tree is READY (round 14): reach the refusal through the refuse-only seam
+  try { await assert.rejects(ev.open(), /harness NOT-READY/); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
   assert.throws(() => ev.launch(Object.freeze({ grant: 1 }), `/opt/lab/${T[0]}`, []), /without an open grant \(G-45\)/);
 });

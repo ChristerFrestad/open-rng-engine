@@ -500,13 +500,15 @@ export const G45_CASES = [];
       ['collect-outside-grant', `const C = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'verification/harness/collector.mjs')).href)});\ntry { C.collectCounted({ id: 'x', primitive: 'randomInt', n_unit: 'value', parameters: { min: 0, max: 2 } }, () => 1, 3); } catch (e) { if (e.message.includes('collector refused: no open evidence grant (G-54)')) { console.error(e.message); process.exit(1); } }`],
       ['start-run-not-ready', `const { startEvidenceRun } = await import(${EV});\nlet ran = false;\ntry { await startEvidenceRun(async ({ launch }) => { ran = true; launch(${DH}, ['-a']); }); } catch (e) { console.error(String(e.message)); process.exit(ran ? 0 : 1); }`],
     ];
+    // the real tree is READY (round 14): these two reach the readiness refusal through the refuse-only seam
+    const NOT_READY_CASES = new Set(['grant-not-ready', 'start-run-not-ready']);
     for (const [label, body, sub] of cases) {
       G45_CASES.push(label);
       const dir = sub ? join(d, sub) : d;
       mkdirSync(dir, { recursive: true });
       const file = join(dir, `g45-${label}.mjs`);
       writeFileSync(file, head + body + tail);
-      const r = spawnSync(process.execPath, ['--import', BACKSTOP, file], { cwd: ROOT, encoding: 'utf8', timeout: 20_000, env: { ...process.env } });
+      const r = spawnSync(process.execPath, ['--import', BACKSTOP, file], { cwd: ROOT, encoding: 'utf8', timeout: 20_000, env: { ...process.env, ...(NOT_READY_CASES.has(label) ? { OPEN_RNG_FORCE_NOT_READY: '1' } : {}) } });
       const out = `${r.stdout}\n${r.stderr}`;
       if (r.status === 0 || !/\(G-(?:45|54)\)|harness NOT-READY/.test(out)) {
         console.error(`entropy-backstop-check: G-45 ${label} was not rejected by the G-45 rule (status ${r.status})\n${out}`);
