@@ -4,7 +4,7 @@
 // HoQ slot (Addendum A). `--dry` is light: it only checks that every edit applies exactly once on this tree.
 // Usage: node tools/ci/a25-2-wiring-mutants.mjs [--dry] [--only M39,M40]
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,11 @@ const BS = 'tools/ci/entropy-backstop.mjs', SL = 'verification/harness/stream-la
 const W = 'test/r-g64-a25-2-wiring.test.mjs', ST = 'test/r-g64-stream.test.mjs';
 const BARE = 'test/r-g64-a25-bare.mjs', LD = 'tools/ci/a25-lockdown.mjs';
 const SEC = 'test/r-g64-a25-2-sec.test.mjs', LDT = 'test/a25-lockdown.test.mjs';
+const R11 = 'test/r11-proof-dirs.test.mjs';
+// L-R12-2: the marker key is joined from parts (G-64 forbids the literal in this file); the planted keep calls below name
+// keepChildProof only through join / String.fromCharCode, so they are caught by the key rule and the new taint sources.
+const MKEY = ['open-rng-engine', 'entropy-backstop', 'v1'].join('/');
+const FCC = [...'keepChildProof'].map((c) => c.charCodeAt(0)).join(', ');
 // killOn: the kill counts only if the test output shows that exact assertion failing (HoQ 22:22: "killed on its exit code").
 const onCode = (c) => new RegExp(`expected: ${c}\\b`);
 export const MUTANTS = Object.freeze([
@@ -46,7 +51,7 @@ export const MUTANTS = Object.freeze([
   { id: 'M66', what: 'L-SEC-2: SIGUSR1 listener not installed (an outside SIGUSR1 starts the inspector)', file: BS, from: "  process.on('SIGUSR1', function backstopSigusr1()", to: "  if (false) process.on('SIGUSR1', function backstopSigusr1()", test: [SEC, 'L-SEC-2 \\(found'], killOn: onCode(92) },
   // int-v8 (CTO rulings (a), (c); AI Eng review note 1; HoQ/CTO test-33 condition).
   { id: 'M67', what: 'CTO (c): node:test allowed AND the helper-mode child_process refusal falls through (catchable throw, not 92 at the spawn)', edits: [[LD, "'repl', 'test', 'test/reporters']);", "'repl']);"], [BS, '      if (HELPER_MODE) helperAbort(EXIT_A25_FORBIDDEN_MODULE, `child_process.${name} refused in helper mode`);', '      if (HELPER_MODE) throw new NativeError(`child_process.${name} refused in helper mode`);']], test: [SEC, 'p6/p6b'], killOn: onCode(92) },
-  { id: 'M68', what: 'CTO (a): --disable-sigusr1 dropped from the launcher helper argv', file: SL, from: "  return ['--disable-sigusr1', '--import', BACKSTOP, HELPER,", to: "  return ['--import', BACKSTOP, HELPER,", test: [SEC, 'L-SEC-2b'], killOn: /SIGUSR1-SPAWN/ },
+  { id: 'M68', what: 'CTO (a): --disable-sigusr1 dropped from the launcher helper argv', file: SL, from: "  return ['--disable-sigusr1', ...heap, '--import', BACKSTOP, HELPER,", to: "  return [...heap, '--import', BACKSTOP, HELPER,", test: [SEC, 'L-SEC-2b'], killOn: /SIGUSR1-SPAWN/ },
   { id: 'M69', what: 'CTO (a): launcher does not check the proof\'s sigusr1_disabled', file: SL, from: "    else if (ctx.helperExpect.manifest_sha256 !== null && pr.sigusr1_disabled !== true)", to: '    else if (false)', test: [ST, 'L-SEC-2 \\(int-v8\\)'], killOn: /PROOF-SIGUSR1/ },
   { id: 'M70', what: 'AI Eng note 1: lockdown registers its hooks through the live (guarded) registerHooks instead of the evaluation-time capture', file: LD, from: '  REGISTER_HOOKS({', to: '  registerHooks({', test: [LDT, 'evaluation-time registerHooks capture'], killOn: /LD-CAPTURE/, modes: { bare: /LD-CAPTURE: exit 7\b/, preloaded: /LD-CAPTURE: exit 94\b/ } }, // slot 1: survived on the SEC test (bare runner; helper mode installs the lockdown before the guard)
   { id: 'M71', what: 'test 33 cause: the stub-hook direct cases run in a child that carries the backstop preload', file: LDT, from: '    else expectAbort(code, body, { bare: true });', to: '    else expectAbort(code, body, { bare: true, preload: true });', test: [LDT, 'direct native/spawn entry points abort'], killOn: /NOT-BARE/ },
@@ -81,7 +86,26 @@ export const MUTANTS = Object.freeze([
   { id: 'M91', what: 'CoS 2026-12-16 A10: A10 widens to another value (the src/index.ts sha in H.loaded)', file: ST, from: "(p === A10_MAPPING ? [p, gold.H.loaded", to: "(p === A10_MAPPING || p === 'src/index.ts' ? [p, gold.H.loaded", test: [ST, 'A10 \\(F-002'], killOn: /A10 closed: src\/index\.ts sha is never substituted/ },
   { id: 'M92', what: 'CoS 2026-12-16 A10: A10 drops the recompute and pin check of the mapping entry (any 64-hex accepted)', file: ST, from: "  a9Check(h.loaded[2][1], rc.mapping, R8_MAPPING_SHA, 'H.loaded[src/mapping/index.ts]');\n", to: '', test: [ST, 'A10 \\(F-002'], killOn: /A10 tampered 64-hex mapping sha refused/ },
   { id: 'M80', what: 'CTO A8 (4b): the raw frame split reads the length big-endian', file: 'tools/ci/a25-2-launcher-shape.mjs', from: 'len = raw.readUInt32LE(o + 1)', to: 'len = raw.readUInt32BE(o + 1)', test: [ST, 'CTO \\(1\\) on helper'], killOn: /FRAME-SPLIT/ },
+  // R11 proof-dir lifecycle (CoS 11:08 / 11:13 / 11:23). M90: N-PV-1's bare view becomes a snapshot of the preloaded
+  // view (option (b), rejected): the independent-read unit test must refuse it. M91: kept proofs are removed at the child's
+  // exit anyway (the keep is ignored): a real-helper / launcher-shape / supervisor read finds no proof. M92: a keep call
+  // outside the three readers: the static keep-list must turn red.
+  { id: 'M90', what: 'R11 (CoS 11:08): PROOF-VIEWS-EQUAL compares childProof with a snapshot of itself, not the bare read of the real file', file: 'tools/ci/a25-2-launcher-shape.mjs', from: "  const bare = exact(readFileSync(path, 'utf8'), 'proof');", to: '  const bare = JSON.parse(JSON.stringify(pr)); // snapshot', test: [ST, 'N-PV-1: PROOF-VIEWS-EQUAL binds'], killOn: /PV-PATH mismatch refused/ },
+  { id: 'M91', what: 'R11 (CoS 11:08): a kept async proof dir is removed at the child exit anyway (keep ignored)', file: BS, from: '          if (!keptProofs.has(child)) removeProofDir(proof);', to: '          removeProofDir(proof);', test: [R11, 'R11 N-PV-1'], killOn: /no valid hook-recorded proof/, modes: { preloaded: /no valid hook-recorded proof/ } },
+  { id: 'M92', what: 'R11 (CoS 11:23): a keep call outside the three proof readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Plant = (ev, c) => ev.keepChildProof(c);\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names keepChildProof/, modules: true },
   { id: 'M77', what: 'AI Eng note 1: the lockdown test re-types a stale backstop marker key instead of reading it', file: LDT, from: '  return m[0][1];\n})();', to: "  return 'open-rng-engine/entropy-backstop/v0';\n})();", test: [LDT, 'marker key'], killOn: /MARK-KEY/ },
+  // L-R11-2 (CONTROL-RESULT-11 d95da112; CoS 12:37): one mutant per bypass the control listed (all green at 88a23a6).
+  // modules: the keep-list test parses with typescript, so the copy gets a node_modules symlink (read-only use).
+  { id: 'M93', what: 'L-R11-2: keep call by string concatenation outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Concat = (ev, c) => ev['keepCh' + 'ildProof'](c);\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ computed or escaped name "keepChildProof"/, modules: true },
+  { id: 'M94', what: 'L-R11-2: keep call through a \\u escape in the identifier outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: 'export const r11Esc = (ev, c) => ev.keep\\u0043hildProof(c);\nexport function contentDigest(result) {', test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ escaped identifier keep\\u0043hildProof/, modules: true },
+  { id: 'M95', what: 'L-R11-2: keep call found by an Object.keys lookup on the evidence marker outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: "export const r11Keys = (c) => { const ev = globalThis[Symbol.for(process.env.R11_M)].evidence; const k = Object.keys(ev).find((n) => n.startsWith('keep')); return ev[k](c); };\nexport function contentDigest(result) {", test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs:\d+ reflection on the evidence marker Object\.keys\(ev\)/, modules: true },
+  { id: 'M96', what: 'L-R11-2: keep call in a file outside src/ verification/ tools/ test/ (scripts/)', test: [R11, 'R11 keep-list: only'], modules: true,
+    plants: { outside: { path: 'scripts/r11-plant.mjs', content: 'export const r11Out = (ev, c) => ev.keepChildProof(c);\n', killOn: /KEEP-LIST: scripts\/r11-plant\.mjs names keepChildProof/ } } },
+  // L-R12-2 (CONTROL-RESULT-12 3ef65a3d; CoS 13:47, option A): the marker-key rule and the global / self / alias / Reflect.get
+  // taint sources. Each planted keep call is green on b8a6007 / 33360ee (no literal key-name, no globalThis[...] source).
+  { id: 'M97', what: 'L-R12-2: keep call through global[<marker key>] with a joined name outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: `export const r12Global = (c) => global[Symbol.for('${MKEY}')].evidence[['keepCh', 'ildPr', 'oof'].join('')](c);\nexport function contentDigest(result) {`, test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\)/, modules: true },
+  { id: 'M98', what: 'L-R12-2: keep call through an alias of globalThis with a joined name outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: `const r12G = globalThis;\nexport const r12Alias = (c) => r12G[Symbol.for('${MKEY}')].evidence[['keepCh', 'ildPr', 'oof'].join('')](c);\nexport function contentDigest(result) {`, test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\)/, modules: true },
+  { id: 'M99', what: 'L-R12-2: keep call through Reflect.get(globalThis, ...) with a String.fromCharCode name outside the readers', file: 'verification/harness/evidence-launcher.mjs', from: 'export function contentDigest(result) {', to: `export const r12Reflect = (c) => Reflect.get(globalThis, Symbol.for('${MKEY}')).evidence[String.fromCharCode(${FCC})](c);\nexport function contentDigest(result) {`, test: [R11, 'R11 keep-list: only'], killOn: /KEEP-LIST: verification\/harness\/evidence-launcher\.mjs names the marker key string \(raw 1, computed 0\)/, modules: true },
 ]);
 
 const only = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? new Set(process.argv[i + 1].split(',')) : null; })();
@@ -109,6 +133,7 @@ for (const m of list) {
   try {
     for (const f of files) { mkdirSync(dirname(join(d, f)), { recursive: true }); copyFileSync(join(ROOT, f), join(d, f)); }
     for (const [file, from, to] of editsOf(m)) { const p = join(d, file); writeFileSync(p, readFileSync(p, 'utf8').replace(from, to)); }
+    if (m.modules) symlinkSync(join(ROOT, 'node_modules'), join(d, 'node_modules'));
     const env = { ...process.env }; delete env.NODE_OPTIONS;
     // modes (AI Eng review, M70): a mutant with modes must be killed in EACH named mode, bare and under the backstop
     // preload, each on its own mode-specific assertion; the log names the mode of every kill.

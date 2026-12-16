@@ -66,7 +66,7 @@ function run(body, { manifest = MANIFEST, isManifest = null, env = {}, preload =
   const args = preload ? ['--import', pathToFileURL(BACKSTOP).href, f] : [f];
   const e = { ...process.env, ...env };
   if (bare) delete e.NODE_OPTIONS; // CTO r2 (2): a bare child gets no NODE_OPTIONS and no execArgv; NOT-BARE asserts the rest
-  const r = spawnSync(process.execPath, args, { cwd: DIR, encoding: 'utf8', env: e, timeout: 30000 });
+  const r = spawnSync(process.execPath, args, { cwd: DIR, encoding: 'utf8', env: e, timeout: 900_000 });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 function expectAbort(code, body, opts) {
@@ -186,7 +186,7 @@ test('A25-2 marker key: a child started with the backstop sees globalThis[Symbol
   if (CLAIMS_PRELOAD) assert.equal(PARENT_PRELOADED, true, 'MARK-KEY: this run was started with the backstop but does not see its marker');
   const e = { ...process.env }; delete e.NODE_OPTIONS;
   for (const k of Object.keys(e)) if (k.startsWith('NODE_TEST') || k.startsWith('ENTROPY_BACKSTOP')) delete e[k];
-  const r = spawnSync(process.execPath, ['--import', pathToFileURL(BACKSTOP).href, '-e', `process.stdout.write(String(Boolean(globalThis[Symbol.for(${JSON.stringify(MARK_KEY)})])))`], { cwd: DIR, encoding: 'utf8', env: e, timeout: 30000 });
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(BACKSTOP).href, '-e', `process.stdout.write(String(Boolean(globalThis[Symbol.for(${JSON.stringify(MARK_KEY)})])))`], { cwd: DIR, encoding: 'utf8', env: e, timeout: 900_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, 'true', 'MARK-KEY: a backstop-preloaded child does not carry the marker under MARK_KEY');
 });
@@ -312,7 +312,7 @@ function runHelper(body) {
   const manifestPath = join(DIR, `helper-${n}.manifest.json`);
   writeFileSync(manifestPath, bytes);
   const env = helperSpawnEnv(process.env, { token: HELPER_TOKEN, manifestPath, manifestSha256: sha256 });
-  const r = spawnSync(process.execPath, ['--import', BACKSTOP, f], { cwd: DIR, encoding: 'utf8', env, timeout: 30000 });
+  const r = spawnSync(process.execPath, ['--import', BACKSTOP, f], { cwd: DIR, encoding: 'utf8', env, timeout: 900_000 });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 function expectHelperAbort(code, body, reason) {

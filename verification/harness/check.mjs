@@ -234,8 +234,15 @@ export function fixtureCases(m, root = ROOT) {
     ['G-45 C source (tu01 driver) is green', true, () => sf('verification/harness/tu01-driver.c', '/* c */\n')],
     ['G-45 tree walk: a .py file under verification/ is red (no directory exemption)', false, () => sfs(['verification/x.py'], { 'verification/x.py': '' })],
     ['G-45 tree walk: a .sh file under test/ is red (no directory exemption)', false, () => sfs(['test/fixtures/x.sh'], { 'test/fixtures/x.sh': '' })],
+    // L-R8-3 (CoS 05:52): extension first; a non-ENOENT read error is a finding; a vanished file (ENOENT) is skipped
+    ['G-45 unreadable .sh (EACCES) is red by its extension', false, () => E.scriptFileFindings(root, ['tools/evil.sh'], () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); })],
+    ['G-45 unreadable extensionless file (EACCES) is red', false, () => E.scriptFileFindings(root, ['tools/evil'], () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); })],
+    ['G-45 a .sh whose read reports ENOENT is still red by its extension', false, () => E.scriptFileFindings(root, ['tools/gone.sh'], () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); })],
+    ['G-45 a file that vanished mid-walk (ENOENT) is skipped', true, () => E.scriptFileFindings(root, ['tools/gone.mjs'], () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); })],
     ['G-45 tracked tree has no interpreter scripts', true, () => E.scriptFileFindings(root)],
-    ['EG-3 assertEvidenceRunReady refuses while NOT-READY', false, () => { try { E.assertEvidenceRunReady(root); return []; } catch (e) { return [String(e.message)]; } }],
+    // the real tree is READY (round 14): the refusal is reached through the refuse-only seam; unforced it must return READY
+    ['EG-3 assertEvidenceRunReady refuses while NOT-READY (forced seam)', false, () => { process.env[E.FORCE_NOT_READY_ENV] = '1'; try { E.assertEvidenceRunReady(root); return []; } catch (e) { return [String(e.message)]; } finally { delete process.env[E.FORCE_NOT_READY_ENV]; } }],
+    ['EG-3 assertEvidenceRunReady returns READY on the real tree when the seam is unset', true, () => { delete process.env[E.FORCE_NOT_READY_ENV]; try { return E.assertEvidenceRunReady(root).ready === true ? [] : ['not ready']; } catch (e) { return [String(e.message)]; } }],
   ];
 
   return [
@@ -376,6 +383,86 @@ const RULED_IDS = Object.freeze([
   'randomInt/chi2/min-0-max-2147483649', 'randomInt/chi2/min-0-max-4294967296', 'randomInt/chi2/min-0-max-4294967297',
   'randomInt/chi2/min-0-max-281474976710656', 'shuffle/chi2/lehmer-52',
 ]);
+// Wave 1 (CoS 21:55, J3 8c77f42): 26 ids fixed by WAVE1_DF, listed here on their own.
+const WAVE1_IDS = Object.freeze([
+  'randomInt/coupon-collector/min-0-max-2',
+  'randomInt/coupon-collector/min-1-max-7',
+  'randomInt/coupon-collector/min-1-max-38',
+  'randomInt/coupon-collector/min-1-max-53',
+  'randomInt/coupon-collector/min-0-max-100',
+  'randomInt/coupon-collector/min-0-max-2147483649',
+  'randomInt/coupon-collector/min-0-max-4294967296',
+  'randomInt/coupon-collector/min-0-max-38',
+  'randomInt/coupon-collector/min-0-max-54',
+  'randomInt/coupon-collector/min-0-max-4294967297',
+  'randomInt/coupon-collector/min-0-max-281474976710656',
+  'shuffle/coupon-collector/lehmer-52',
+  'randomInt/duplicates/min-0-max-2',
+  'randomInt/duplicates/min-1-max-7',
+  'randomInt/duplicates/min-1-max-38',
+  'randomInt/duplicates/min-1-max-53',
+  'randomInt/duplicates/min-0-max-100',
+  'randomInt/duplicates/min-0-max-2147483649',
+  'randomInt/duplicates/min-0-max-4294967296',
+  'randomInt/duplicates/min-0-max-38',
+  'randomInt/duplicates/min-0-max-54',
+  'randomInt/duplicates/min-0-max-4294967297',
+  'randomInt/duplicates/min-0-max-281474976710656',
+  'shuffle/duplicates/lehmer-52',
+  'shuffle/adjacency-mod4/n-52',
+  'shuffle/adjacency-div4/n-52',
+]);
+// Wave 2 (CoS 01:09, WAVE2-CAL-RUN.md 3cd57783): 26 ids fixed by WAVE2_DF, listed here on their own.
+const WAVE2_IDS = Object.freeze([
+  'randomInt/runs/min-0-max-2',
+  'randomInt/runs/min-1-max-7',
+  'randomInt/runs/min-1-max-38',
+  'randomInt/runs/min-1-max-53',
+  'randomInt/runs/min-0-max-100',
+  'randomInt/runs/min-0-max-2147483649',
+  'randomInt/runs/min-0-max-4294967296',
+  'randomInt/runs/min-0-max-38',
+  'randomInt/runs/min-0-max-54',
+  'randomInt/runs/min-0-max-4294967297',
+  'randomInt/runs/min-0-max-281474976710656',
+  'shuffle/runs/lehmer-52',
+  'weightedPick/runs/weights-1-3-6',
+  'randomInt/serial-correlation/min-0-max-2',
+  'randomInt/serial-correlation/min-1-max-7',
+  'randomInt/serial-correlation/min-1-max-38',
+  'randomInt/serial-correlation/min-1-max-53',
+  'randomInt/serial-correlation/min-0-max-100',
+  'randomInt/serial-correlation/min-0-max-2147483649',
+  'randomInt/serial-correlation/min-0-max-4294967296',
+  'randomInt/serial-correlation/min-0-max-38',
+  'randomInt/serial-correlation/min-0-max-54',
+  'randomInt/serial-correlation/min-0-max-4294967297',
+  'randomInt/serial-correlation/min-0-max-281474976710656',
+  'shuffle/serial-correlation/lehmer-52',
+  'weightedPick/serial-correlation/weights-1-3-6',
+]);
+// Wave 3 (round 14, CoS 16:27, WAVE3-R12-RESULTS.json 1dc1cbb0): 12 ids fixed by WAVE3_DF, listed here on their own.
+const WAVE3_IDS = Object.freeze([
+  'randomInt/overlaps/min-0-max-2',
+  'randomInt/overlaps/min-1-max-7',
+  'randomInt/overlaps/min-1-max-38',
+  'randomInt/overlaps/min-1-max-53',
+  'randomInt/overlaps/min-0-max-100',
+  'randomInt/overlaps/min-0-max-2147483649',
+  'randomInt/overlaps/min-0-max-4294967296',
+  'randomInt/overlaps/min-0-max-38',
+  'randomInt/overlaps/min-0-max-54',
+  'randomInt/overlaps/min-0-max-4294967297',
+  'randomInt/overlaps/min-0-max-281474976710656',
+  'shuffle/overlaps/lehmer-52',
+]);
+// Wave 4 (round 14, CoS 16:27, WAVE4-R12-RESULTS.json f3002d22): 3 ids fixed by WAVE4_DF, listed here on their own.
+const WAVE4_IDS = Object.freeze([
+  'weightedPick/coupon-collector/weights-1-3-6',
+  'weightedPick/duplicates/weights-1-3-6',
+  'weightedPick/overlaps/weights-1-3-6',
+]);
+const FIXED_IDS = Object.freeze([...RULED_IDS, ...WAVE1_IDS, ...WAVE2_IDS, ...WAVE3_IDS, ...WAVE4_IDS]);
 const SUPPORTS = Object.freeze([
   ['randomInt/chi2/min-0-max-2147483649', 2147483649n],
   ['randomInt/chi2/min-0-max-4294967296', 4294967296n],
@@ -388,31 +475,35 @@ const need = (cond, msg) => (cond ? [] : [msg]);
 function dfFixtureCases(D, kTests) {
   const cases = [];
   cases.push(['df: table integrity green on the real K list', true, () => D.checkDfTable(kTests)]);
-  cases.push(['df: readiness open set = df-null minus the ruled ids (computed from k-tests)', true, () => {
-    const want = kTests.filter((t) => t.df === null && !RULED_IDS.includes(t.id)).map((t) => t.id);
+  cases.push(['df: readiness open set = df-null minus the fixed ids (computed from k-tests); all 76 fixed = READY', true, () => {
+    const want = kTests.filter((t) => t.df === null && !FIXED_IDS.includes(t.id)).map((t) => t.id);
     const r = D.dfReadiness(kTests);
     return [...need(JSON.stringify(r.open) === JSON.stringify(want), 'open set differs'), ...need(r.ready === (want.length === 0), 'ready flag wrong'),
-      ...need(r.dfNull === kTests.filter((t) => t.df === null).length, 'df-null count wrong')];
+      ...need(r.dfNull === kTests.filter((t) => t.df === null).length, 'df-null count wrong'), ...need(r.dfNull === 76 && FIXED_IDS.length === 76 && r.open.length === 0 && r.ready === true, 'not 76 of 76 READY')];
   }]);
   // D16 / D17 (HoQ b15a2ff5): no hidden cap on the df-null count; the k-tests digest check is exercised.
-  cases.push(['df D16: a K list with 81 df-null entries (5 synthetic extra) has all 72 non-ruled open', true, () => {
+  cases.push(['df D16: a K list with 81 df-null entries (5 synthetic extra) has exactly the 5 synthetic ids open and is NOT-READY', true, () => {
     const extra = Array.from({ length: 5 }, (_, i) => ({ id: `synthetic/df-null/${i}`, primitive: 'randomInt', df: null }));
     const ks = [...kTests, ...extra];
-    const want = ks.filter((t) => t.df === null && !RULED_IDS.includes(t.id)).map((t) => t.id);
+    const want = ks.filter((t) => t.df === null && !FIXED_IDS.includes(t.id)).map((t) => t.id);
     const r = D.dfReadiness(ks);
     return [...need(r.dfNull === ks.filter((t) => t.df === null).length && r.dfNull > 76, `dfNull ${r.dfNull}`),
-      ...need(JSON.stringify(r.open) === JSON.stringify(want), `open ${r.open.length} != ${want.length}`), ...need(r.fixed === RULED_IDS.length, `fixed ${r.fixed}`)];
+      ...need(JSON.stringify(r.open) === JSON.stringify(want), `open ${r.open.length} != ${want.length}`), ...need(r.fixed === FIXED_IDS.length, `fixed ${r.fixed}`),
+      ...need(r.open.length === 5 && r.open.every((id) => id.startsWith('synthetic/df-null/')) && r.ready === false, 'the 5 synthetic ids are not exactly the open set / ready flag true')];
   }]);
   cases.push(['df D17: a wrong k-tests sha256 is red', false, () => D.checkDfTable(kTests, { kTestsSha256: 'f'.repeat(64) })]);
-  cases.push(['df: readiness with every df-null entry fixed would be READY', true, () => {
-    const ks = kTests.map((t) => (t.df === null && !RULED_IDS.includes(t.id) ? { ...t, df: 1 } : t));
-    return need(D.dfReadiness(ks).ready === true, 'not ready');
+  cases.push(['df: readiness of the real K list is READY (76 of 76); one more df-null entry is NOT-READY', true, () => {
+    const r = D.dfReadiness(kTests);
+    const r2 = D.dfReadiness([...kTests, { id: 'synthetic/df-null/0', primitive: 'randomInt', df: null }]);
+    return [...need(r.ready === true && r.fixed === 76 && r.open.length === 0, 'real K list not READY'), ...need(r2.ready === false && r2.open.length === 1, 'an extra open entry is not NOT-READY')];
   }]);
   cases.push(['df: a dropped table entry is red (extra K id with df null and no table entry stays open)', true, () => {
     const r = D.dfReadiness(kTests);
-    return need(!r.open.some((id) => RULED_IDS.includes(id)), 'a ruled id is open');
+    return need(!r.open.some((id) => FIXED_IDS.includes(id)), 'a ruled id is open');
   }]);
-  cases.push(['df: a table with an extra (fake) df for an open entry fails the digest', false, () => D.checkDfTable(kTests, { table: { ...D.DF_TABLE, [kTests.find((t) => t.df === null && !RULED_IDS.includes(t.id)).id]: 1 } })]);
+  cases.push(['df: a table with an extra (fake) df for an id outside the K list fails the digest', false, () => D.checkDfTable(kTests, { table: { ...D.DF_TABLE, 'synthetic/df-null/0': 1 } })]);
+  cases.push(['df: a table with one wave-3 value changed fails the digest', false, () => D.checkDfTable(kTests, { table: { ...D.DF_TABLE, [WAVE3_IDS[0]]: D.DF_TABLE[WAVE3_IDS[0]] + 1 } })]);
+  cases.push(['df: a table with one wave-4 value changed fails the digest', false, () => D.checkDfTable(kTests, { table: { ...D.DF_TABLE, [WAVE4_IDS[0]]: D.DF_TABLE[WAVE4_IDS[0]] + 1 } })]);
   cases.push(['df: table id not df-null in K is red', false, () => D.checkDfTable(kTests.map((t) => (t.id === RULED_IDS[0] ? { ...t, df: 5 } : t)))]);
   cases.push(['df: table id missing from K is red', false, () => D.checkDfTable(kTests.filter((t) => t.id !== RULED_IDS[4]))]);
   cases.push(['df: adjacency df = 2651, cells 52×51, expected 10^9/2652', true, () => RULED_IDS.slice(0, 4).flatMap((id) => [
@@ -512,17 +603,17 @@ export const MUTANTS = [
   ['MU-22 Dieharder exclusion of sums dropped', 'code', 'counts.mjs', [["'diehard_dna', 'diehard_sums'])", "'diehard_dna'])"]]],
   ['MU-24 adjacency df 2651 -> 2650', 'code', 'df-table.mjs', [['export const ADJACENCY_DF = ADJACENCY_CELLS - 1;', 'export const ADJACENCY_DF = ADJACENCY_CELLS - 2;']]],
   ['MU-25 adjacency df 2651 -> 2652', 'code', 'df-table.mjs', [['export const ADJACENCY_DF = ADJACENCY_CELLS - 1;', 'export const ADJACENCY_DF = ADJACENCY_CELLS;']]],
-  ['MU-26 adjacency df 2650 with digest re-pinned', 'code', 'df-table.mjs', [["  'shuffle/adjacency/n-52-i-25': ADJACENCY_DF,", "  'shuffle/adjacency/n-52-i-25': 2650,"], ["'1ed710bfb77b8e2a6736407386e60b70401398e88603b97b172d8df1d3817e63'", 'sha256(dfTableCanonical())']]],
+  ['MU-26 adjacency df 2650 with digest re-pinned', 'code', 'df-table.mjs', [["  'shuffle/adjacency/n-52-i-25': ADJACENCY_DF,", "  'shuffle/adjacency/n-52-i-25': 2650,"], ["'6ffdca98076d7f045346db36f646862c11ef80eab8dd8712ad931cfe71a0d4fe'", 'sha256(dfTableCanonical())']]],
   ['MU-27 binned df 999 -> 998', 'code', 'df-table.mjs', [['export const BINNED_DF = BINS - 1;', 'export const BINNED_DF = BINS - 2;']]],
   ['MU-28 1001 bins', 'code', 'df-table.mjs', [['export const BINS = 1000;', 'export const BINS = 1001;']]],
   ['MU-29 equal 1/1000 expectation', 'code', 'df-table.mjs', [['  return [binWidth(k, r), r];', '  return [1n, 1000n];']]],
   ['MU-30 equal-width bins r/1000', 'code', 'df-table.mjs', [['  return (BigInt(k) * r) / BigInt(BINS);', '  return BigInt(k) * (r / BigInt(BINS));']]],
   ['MU-31 non-BigInt Lehmer rank', 'code', 'df-table.mjs', [['  return rank;\n}', '  return Number(rank);\n}']]],
-  ['MU-32 dropped table entry (digest re-pinned)', 'code', 'df-table.mjs', [["  'shuffle/chi2/lehmer-52': BINNED_DF,\n});", '});'], ["'1ed710bfb77b8e2a6736407386e60b70401398e88603b97b172d8df1d3817e63'", 'sha256(dfTableCanonical())']]],
+  ['MU-32 dropped table entry (digest re-pinned)', 'code', 'df-table.mjs', [["  'shuffle/chi2/lehmer-52': BINNED_DF,\n  ...Object", '  ...Object'], ["'6ffdca98076d7f045346db36f646862c11ef80eab8dd8712ad931cfe71a0d4fe'", 'sha256(dfTableCanonical())']]],
   ['MU-33 readiness always READY', 'code', 'df-table.mjs', [['  return { ready: open.length === 0,', '  return { ready: true,']]],
   ['MU-34 expected >= 5 bound weakened', 'code', 'df-table.mjs', [['if (n * binWidth(k, r) < 5n * r) return false;', 'if (n * binWidth(k, r) < 4n * r) return false;']]],
   ['MU-35 df digest compare off', 'code', 'df-table.mjs', [['if (sha256(canon) !== DF_TABLE_SHA256)', 'if (false)']]],
-  ['MU-36 fake df for an open entry (digest re-pinned)', 'code', 'df-table.mjs', [["  'shuffle/chi2/lehmer-52': BINNED_DF,\n});", "  'shuffle/chi2/lehmer-52': BINNED_DF,\n  'randomInt/runs/min-0-max-2': 1,\n});"], ["'1ed710bfb77b8e2a6736407386e60b70401398e88603b97b172d8df1d3817e63'", 'sha256(dfTableCanonical())']]],
+  ['MU-36 fake df for an id outside the K list (digest re-pinned)', 'code', 'df-table.mjs', [["  'shuffle/chi2/lehmer-52': BINNED_DF,\n  ...Object", "  'shuffle/chi2/lehmer-52': BINNED_DF,\n  'synthetic/df-null/0': 1,\n  ...Object"], ["'6ffdca98076d7f045346db36f646862c11ef80eab8dd8712ad931cfe71a0d4fe'", 'sha256(dfTableCanonical())']]],
   ['MU-37 collector counts Fisher-Yates steps (B4/B5)', 'code', 'collector.mjs', [['      records.push(v);\n      count += 1;', "      records.push(v);\n      count = kTest.primitive === 'shuffle' ? source.draws : count + 1;"]]],
   ['MU-38 collector counts sampled indices (B6/B7)', 'code', 'collector.mjs', [['      records.push(v);\n      count += 1;', '      if (Array.isArray(v) && kTest.primitive === \'sample\') { records.push(...v); count += v.length; } else { records.push(v); count += 1; }']]],
   ['MU-39 collector counts tries (B8)', 'code', 'collector.mjs', [['      records.push(v);\n      count += 1;', "      records.push(v);\n      count = kTest.primitive === 'randomInt' ? source.tries : count + 1;"]]],
@@ -545,8 +636,8 @@ export const MUTANTS = [
   ['MU-56 Dieharder rows list edited', 'code', 'counts.mjs', [['["dab_monobit2", null]', '["dab_monobit2", 12]']]],
   ['MU-57 (HM-19) .py not treated as a script', 'code', 'evidence-entry.mjs', [["'fish', 'py', ", "'fish', "]]],
   ['MU-58 (HM-19) non-node shebang not checked', 'code', 'evidence-entry.mjs', [["if (h.startsWith('#!') && ", "if (false && "]]],
-  ['MU-59 (HM-21) verification/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    let head = '';\n    try { head = read(rel); }", "    if (rel.startsWith('verification/')) continue;\n    let head = '';\n    try { head = read(rel); }"]]],
-  ['MU-60 (HM-19) test/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    let head = '';\n    try { head = read(rel); }", "    if (rel.startsWith('test/')) continue;\n    let head = '';\n    try { head = read(rel); }"]]],
+  ['MU-59 (HM-21) verification/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    const byExt = scriptFileFinding(rel, '');\n", "    if (rel.startsWith('verification/')) continue;\n    const byExt = scriptFileFinding(rel, '');\n"]]],
+  ['MU-60 (HM-19) test/ exempt from the script rule', 'code', 'evidence-entry.mjs', [["    const byExt = scriptFileFinding(rel, '');\n", "    if (rel.startsWith('test/')) continue;\n    const byExt = scriptFileFinding(rel, '');\n"]]],
   // H-3 / H-4 / H-5 (HoQ 4c7adda0/f575fe1f), HoQ's survivor numbering in the label.
   ['MU-61 (Q01) isP upper bound 1.0000001', 'code', 'counts.mjs', [['x >= 0 && x <= 1;', 'x >= 0 && x <= 1.0000001;']]],
   ['MU-62 (Q08) BigCrush row-order check off', 'code', 'counts.mjs', [["if (row.battery !== 'BigCrush' || row.stream !== s || row.index !== i) f.push", 'if (false) f.push']]],
@@ -580,6 +671,10 @@ export const MUTANTS = [
   ['MU-90 (G-50) TestU01 header numbers Number()-parsed', 'code', 'counts.mjs', [["    if (!TU01_INDEX.test(String(head[k]))) return { error: `malformed header ${k}=${JSON.stringify(head[k])}` };\n", '']]],
   ['MU-91 (G-50) Dieharder p-value parser lenient', 'code', 'counts.mjs', [['const DH_P = /^(?:0|1|0\\.[0-9]+(?:[eE][-+]?[0-9]+)?|1\\.0+)$/;', 'const DH_P = /^[0-9.eE+-]+$/;']]],
   ['MU-92 (G-54) collection stamp not checked', 'code', 'collector.mjs', [['  if (grant) { const g = grantStampError(result); if (g) f.push(g); }\n', '']]],
+  ['MU-93 (L-R8-3) script extension checked only after a successful read', 'code', 'evidence-entry.mjs', [["    if (byExt) { f.push(byExt); continue; }\n", '']]],
+  ['MU-94 (L-R8-3) a non-ENOENT read error skipped (fail-open)', 'code', 'evidence-entry.mjs', [["if (e?.code === 'ENOENT') continue; f.push(", 'continue; f.push(']]],
+  ['MU-95 (round 14) refuse-only seam ignored', 'code', 'evidence-entry.mjs', [["if (process.env[FORCE_NOT_READY_ENV] === '1') {", 'if (false) {']]],
+  ['MU-96 (round 14) refuse-only seam inverted (refuses when unset)', 'code', 'evidence-entry.mjs', [["if (process.env[FORCE_NOT_READY_ENV] === '1') {", "if (process.env[FORCE_NOT_READY_ENV] !== '1') {"]]],
   ['MU-23 p-value range check removed', 'code', 'counts.mjs', [['return typeof x === \'number\' && Number.isFinite(x) && x >= 0 && x <= 1;', 'return true;']]],
 ];
 

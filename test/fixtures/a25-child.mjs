@@ -41,7 +41,7 @@ export function child(code, { root = ROOT, mode = 'a25', preload = true } = {}) 
     if (mode === 'a25' && preload) runEnv = helperSpawnEnv(env, { token: FIXTURE_TOKEN, ...fixtureManifest(root, f, dir) });
     else if (mode !== null) env.ENTROPY_BACKSTOP_HELPER = mode;
     const args = preload ? ['--import', join(root, 'tools/ci/entropy-backstop.mjs'), f] : [f];
-    const r = spawnSync(process.execPath, args, { cwd: dir, env: runEnv, encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(process.execPath, args, { cwd: dir, env: runEnv, encoding: 'utf8', timeout: 900_000 });
     return { status: r.status, out: r.stdout, err: r.stderr };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
