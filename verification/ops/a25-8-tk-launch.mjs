@@ -15,6 +15,9 @@
 //            when it has; a finalized one is only read), never drawing a key twice. Any non-complete execution is a HOLD.
 //   prepare-clone  (F-R15-1, D22-5) make the dedicated pinned evidence clone at a commit (stream-launcher prepareEvidenceClone) and copy
 //            node_modules into it as a REAL directory. start and run/resume refuse outside such a clone, before any key draw.
+//   stop     (TK-STOP) writes <run-dir>/stop-request.json [--at ISO-with-zone] [--drain]: the worker stops cleanly when it is
+//            due (between executions: nothing new starts; in flight: the supervisor operator stop, host-maintenance, unless
+//            --drain). State stopped-operator; only the operator resumes (resume). The worker writes <run-dir>/status.json.
 //   watchdog the keyless boot trigger for T-K (decide() of a25-8-resume-watchdog.mjs, on the active execution + root lock);
 //            needs NO preload: it only decides and spawns the worker, whose command line carries the preload.
 import { peekWitness, WITNESS_RULE, lastForkSeq } from './a25-8-witness.mjs';
