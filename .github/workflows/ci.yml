@@ -91,4 +91,8 @@ jobs:
           if [ "$listed" != "$actual" ]; then echo "shard file list differs from test/*.test.mjs:"; diff <(echo "$actual") <(echo "$listed") || true; exit 1; fi
           if [ -n "$(echo "$listed" | uniq -d)" ]; then echo "duplicate shard assignment"; exit 1; fi
       - name: run shard
-        run: node --import ./tools/ci/entropy-backstop.mjs --test ${{ matrix.files }}
+        # The A25-8 launcher refuses any path under /tmp, so every shard runs with a dedicated TMPDIR (marker file) outside /tmp.
+        run: |
+          export TMPDIR="$RUNNER_TEMP/rng-tmp"
+          mkdir -p "$TMPDIR" && touch "$TMPDIR/.rng-dedicated-tmpdir"
+          node --import ./tools/ci/entropy-backstop.mjs --test ${{ matrix.files }}
