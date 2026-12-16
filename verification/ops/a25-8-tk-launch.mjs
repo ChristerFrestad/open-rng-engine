@@ -178,6 +178,34 @@ export function startHeartbeat(file, { intervalMs = HB_RULE.intervalMs, gapMs = 
 function writeOnce(path, text) { const fd = openSync(path, 'wx', 0o600); try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); } }
 function writeAtomic(path, text) { const tmp = `${path}.tmp`; writeFileSync(tmp, text, { mode: 0o600 }); const fd = openSync(tmp, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } renameSync(tmp, path); }
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
+// TK-STOP (2026-12-16): the operator's clean, resumable stop. 'stop' writes <run-dir>/stop-request.json {at_ms, at_iso,
+// drain}; the worker polls it. When at_ms has passed: between executions no new execution is started or resumed (no key
+// drawn, nothing written in the next execution dir); an execution in flight gets the existing supervisor operator stop
+// (reason host-maintenance, K2), unless drain is set, in which case it runs to its end and the stop happens after it.
+// The worker then records state stopped-operator. Only the operator resumes (resume); the watchdog never does. The
+// request survives reboots until a stop has happened, so a scheduled stop time still holds after a watchdog resume; the
+// resume after a stop moves the request aside (stop-request.consumed-<ms>.json). An unreadable request counts as due now.
+export const STOP_REQUEST = 'stop-request.json';
+export const STATUS_FILE = 'status.json';
+export class OperatorStop extends Error { constructor(m, detail = null) { super(m); this.code = 'OPERATOR-STOP'; this.detail = detail; } }
+const ISO_ZONED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+export function readStopRequest(runDir) {
+  const f = join(runDir, STOP_REQUEST);
+  if (!existsSync(f)) return null;
+  try { const o = JSON.parse(readFileSync(f, 'utf8')); if (Number.isSafeInteger(o.at_ms)) return { at_ms: o.at_ms, at_iso: o.at_iso ?? null, drain: o.drain === true }; } catch { /* below */ }
+  return { at_ms: 0, at_iso: null, drain: false, unreadable: true };
+}
+export function stopDue(runDir, now = Date.now()) { const s = readStopRequest(runDir); return s && now >= s.at_ms ? s : null; }
+export function requestTkStop({ runDir, at = null, drain = false, now = Date.now() }) {
+  const p = P(runDir);
+  if (!existsSync(p.record)) fail('refused: no launch record in this run-dir');
+  if (at !== null && !ISO_ZONED.test(String(at))) fail('--at must be an ISO time with a zone (Z or +01:00)');
+  const at_ms = at === null ? now : Date.parse(at);
+  if (!Number.isSafeInteger(at_ms)) fail('bad --at');
+  const o = { at_ms, at_iso: new Date(at_ms).toISOString(), at_cet: cet(new Date(at_ms)), drain: drain === true, requested_iso: new Date(now).toISOString() };
+  writeAtomic(join(runDir, STOP_REQUEST), JSON.stringify(o));
+  return o;
+}
 export const bootId = () => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
 const cet = (d = new Date()) => `${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen', dateStyle: 'short', timeStyle: 'medium' }).format(d)} CET`;
 
@@ -258,7 +286,7 @@ export function readEvents(dir) {
 // only if checkBudget passes (else DiskGuardStop: a clean stop between executions; no key is drawn and nothing is written
 // in the execution dir); a complete + finalized execution has its WAL retired (a25-8-disk.mjs retireWal). Without disk
 // the behaviour is the pre-TK-DISK one.
-export function makeRunExecution({ runDir, mirrorDir, startOrResume, onState, log = () => {}, disk = null }) {
+export function makeRunExecution({ runDir, mirrorDir, startOrResume, onState, log = () => {}, disk = null, stopCheck = null }) {
   const p = P(runDir); let ord = 0;
   return async function runExecution(plan) {
     const my = ord++; const dir = p.ex(my); const mir = join(mirrorDir, 'ex', String(my).padStart(4, '0'));
@@ -268,6 +296,10 @@ export function makeRunExecution({ runDir, mirrorDir, startOrResume, onState, lo
     const text = canonicalJson(plan);
     if (existsSync(planFile) && readFileSync(planFile, 'utf8') !== text) fail(`HOLD: execution ${my} plan file differs from the computed plan`);
     const finalizedOnDisk = st.cfg && st.keys === 0 && existsSync(join(dir, 'run', 'composition.json'));
+    if (stopCheck && !finalizedOnDisk) { // TK-STOP: a due stop request; nothing is started, resumed or written
+      const sr = stopCheck();
+      if (sr) { log(`exec ${my} ${plan.run_id} operator stop before ${st.cfg ? 'resume' : 'start'} ${JSON.stringify(sr)}`); throw new OperatorStop(`execution ${my} (${plan.run_id}) not ${st.cfg ? 'resumed' : 'started'}: operator stop due at ${sr.at_iso}`, { ord: my, ...sr }); }
+    }
     if (disk && !finalizedOnDisk) {
       const g = (disk.check ?? checkBudget)({ runDir, mirrorDir, plan, exDir: dir, mirExDir: mir, budgetBytes: disk.budgetBytes, reserveBytes: disk.reserveBytes });
       if (!g.ok) { log(`exec ${my} ${plan.run_id} disk-guard stop (${g.why}) ${JSON.stringify(g)}`); throw new DiskGuardStop(`execution ${my} (${plan.run_id}) not ${st.cfg ? 'resumed' : 'started'}: ${g.why}`, { ord: my, ...g }); }
@@ -300,8 +332,10 @@ export function diskConfig(rec, diskBudgetGb = null) {
 }
 export const DISK_MONITOR_MS = 60_000;
 const requestStopLazy = async (o) => (await import('./a25-8-run.mjs')).requestStop(o);
+export const CTL_MS = 15000;
 
 export async function work({ runDir, root = ROOT, env = process.env, deps = {}, diskBudgetGb = null }) {
+  const nowMs = deps.now ?? Date.now;
   const p = P(runDir);
   if (!existsSync(p.record)) fail('refused: no launch record (start first)');
   checkEnv(env);
@@ -317,9 +351,12 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {}, 
   const lk = acquireRunLock(p.lock, boot);
   if (!lk.ok) fail(`refused: another launcher is alive (${lk.why})`);
   const hb = (deps.startHeartbeat ?? startHeartbeat)(p.heartbeat); // R18 F3: worker-owned, in the run-dir
+  { let prev = null; try { prev = readJson(p.state); } catch { prev = null; } // TK-STOP: a resume after a stop consumes the request
+    if (prev && prev.status === 'stopped-operator' && existsSync(join(runDir, STOP_REQUEST))) renameSync(join(runDir, STOP_REQUEST), join(runDir, `stop-request.consumed-${nowMs()}.json`)); }
   const setState = (o) => writeAtomic(p.state, JSON.stringify({ ...o, boot_id: boot, pid: process.pid, updated_ms: Date.now() }));
   const disk = deps.disk === false ? null : { ...diskConfig(rec, diskBudgetGb), ...(deps.disk ?? {}) };
-  let active = null; let diskStop = null;
+  let active = null; let diskStop = null; let opStop = null;
+  const stopCheck = deps.stopCheck ?? (() => stopDue(runDir, nowMs()));
   const logLine = (s) => writeFileSync(p.log, `${new Date().toISOString()} ${s}\n`, { flag: 'a' });
   // In-flight emergency guard. An admitted execution fits its budget (its WAL size is exact), so this fires only if
   // something ELSE fills the disk. It asks the supervisor, once, for the existing operator stop with reason 'disk-space'
@@ -335,12 +372,26 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {}, 
     }).catch((e) => { try { logLine(`disk-guard monitor error: ${e.message}`); } catch { /* best effort */ } });
   }, deps.diskMonitorMs ?? DISK_MONITOR_MS) : null;
   mon?.unref?.();
+  // TK-STOP + status file: every CTL_MS the worker writes <run-dir>/status.json (one read gives progress, throughput,
+  // disk, restarts, errors, last checkpoint) and acts on a due stop request for the execution in flight.
+  const writeStatus = () => { try { writeAtomic(join(runDir, STATUS_FILE), JSON.stringify(tkStatus({ runDir, now: nowMs() }))); } catch (e) { try { logLine(`status file error: ${e.message}`); } catch { /* best effort */ } } };
+  const ctl = setInterval(() => {
+    writeStatus();
+    if (opStop || diskStop || !active) return;
+    const sr = stopCheck();
+    if (!sr || sr.drain) return;
+    opStop = { ord: active.ord, ...sr };
+    Promise.resolve((deps.requestStop ?? requestStopLazy)({ runDir: active.dir, role: 'supervisor', reason: 'host-maintenance' }))
+      .then(() => logLine(`operator stop requested for exec ${opStop.ord} (stop request due at ${sr.at_iso})`))
+      .catch((e) => { try { logLine(`operator stop request error: ${e.message}`); } catch { /* best effort */ } });
+  }, deps.ctlMs ?? CTL_MS);
+  ctl?.unref?.();
   try {
     const sess = JSON.stringify({ vm_fork: (deps.vmForkCount ?? vmForkCount)(), pid: process.pid, boot_id: boot, start_iso: new Date().toISOString(), start_cet: cet(), head: git.head, force_not_ready_env: 'unset', disk_budget_bytes: disk ? disk.budgetBytes : null, disk_budget_override: diskBudgetGb !== null, cpus_allowed: /Cpus_allowed_list:\s*(\S+)/.exec(readFileSync('/proc/self/status', 'utf8'))?.[1] ?? null });
     writeFileSync(p.sessions, `${sess}\n`, { flag: 'a', mode: 0o600 });
     const startOrResume = deps.startOrResume ?? (await import('./a25-8-run.mjs')).startOrResume;
     const onState = (o) => { if (o && o.status === 'running' && o.run_dir) active = { ord: o.ord, dir: o.run_dir }; setState(o); };
-    const runExecution = makeRunExecution({ runDir, mirrorDir: rec.mirror_dir, startOrResume, onState, log: logLine, disk });
+    const runExecution = makeRunExecution({ runDir, mirrorDir: rec.mirror_dir, startOrResume, onState, log: logLine, disk, stopCheck });
     let r;
     try { r = await (deps.runTk ?? runTk)({ kTests: loadKTests(root), runExecution, onProgress: (x) => { setState({ status: 'running', progress: x }); if (x.excluded) writeFileSync(p.log, `${new Date().toISOString()} ${excludedLine(x)}\n`, { flag: 'a' }); } }); }
     catch (e) {
@@ -349,13 +400,18 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {}, 
         setState({ status: 'stopped-disk-guard', why, detail: e instanceof DiskGuardStop ? e.detail : diskStop.tick });
         return { status: 'STOPPED-DISK-GUARD', why };
       }
+      if (e instanceof OperatorStop || opStop) { // TK-STOP: a clean stop, resumed only by the operator (resume)
+        const why = e instanceof OperatorStop ? e.message : `OPERATOR-STOP: execution ${opStop.ord} stopped in flight (stop request due at ${opStop.at_iso}); ${e.message}`;
+        setState({ status: 'stopped-operator', why, detail: e instanceof OperatorStop ? e.detail : opStop });
+        return { status: 'STOPPED-OPERATOR', why };
+      }
       setState({ status: 'hold', why: String(e.message) }); throw e;
     }
     const out = { status: r.status, why: r.why ?? null, H: r.H, extra_rounds: r.extra_rounds ?? null, report: r.report ?? null, count: (r.count ?? []).map((c) => ({ run_id: c.run_id, ord: c.ord, events_sha256: c.events_sha256, composition_sha256: c.composition_sha256, kind: c.kind, entry: c.entry, excluded: c.excluded ?? null })) };
     writeAtomic(p.result, canonicalJson(out));
     setState({ status: r.status === 'COUNT-DONE' ? 'done' : r.status === 'HOLD-FOR-REVIEW' ? 'hold-for-review' : 'hold', why: r.why ?? null }); // R17-A: the re-run budget goes to review
     return out;
-  } finally { if (mon) clearInterval(mon); hb.stop(); lk.unlock?.(); }
+  } finally { if (mon) clearInterval(mon); clearInterval(ctl); hb.stop(); lk.unlock?.(); writeStatus(); }
 }
 
 // F-R15-2: the watchdog-spawned worker gets cwd = the clone root and stdout/stderr appended to <run-dir>/launcher.log (a refusal or crash is never silent).
@@ -419,6 +475,7 @@ export function tkWake({ runDir, cpus, node = process.execPath, seams, dryRun = 
   if (rec.cpus !== undefined && String(rec.cpus) !== String(cpus)) fail(`watchdog --cpus ${cpus} differs from the launch record cpus ${rec.cpus}`);
   const state = readJson(p.state);
   if (state.status === 'done') return { act: false, why: 'tk-done', explain: 'COUNT loop finished', alert: null, dryRun, argv: null };
+  if (state.status === 'stopped-operator') return { act: false, why: 'tk-stopped-operator', explain: `operator stop: ${state.why ?? ''}; only the operator resumes (resume)`, alert: null, dryRun, argv: null };
   if (state.status === 'stopped-disk-guard') return { act: false, why: 'tk-stopped-disk-guard', explain: `disk guard stop: ${state.why ?? ''}; free space or raise the budget, then the operator runs resume`, alert: `T-K stopped by the disk guard: ${state.why ?? ''}`, dryRun, argv: null };
   if (state.status !== 'running') return { act: false, why: `tk-${state.status}`, explain: `state is ${state.status}: ${state.why ?? 'no reason recorded'}; a HOLD is for review, never auto-resumed`, alert: `T-K state is ${state.status}: ${state.why ?? 'no reason recorded'}`, dryRun, argv: null };
   let lock = null; try { lock = readJson(p.lock); } catch { lock = null; }
@@ -480,6 +537,19 @@ export function tkStatus({ runDir, now = Date.now(), du = dirBytes, free = (d) =
     planned_executions: execs.length, finalized_executions: finalized, H_part_hours: state?.progress?.H ?? null, H_target: H_REF_TARGET,
     elapsed_ms: elapsed, eta_ms: eta, disk_used_bytes: used, disk_budget_bytes: rec.disk_budget_bytes ?? DEFAULT_BUDGET_BYTES, free_bytes: free(runDir),
     wal_retired_bytes: retired, last_checkpoint: lastCkpt, last_heartbeat: hbLast, cpus: rec.cpus ?? null,
+    ...extraStatus(runDir, p, state, elapsed, finalized, now),
+  };
+}
+// TK-STOP: sessions (a restart is every session after the first), HOLD/refusal/error lines in launcher.log, throughput.
+function extraStatus(runDir, p, state, elapsed, finalized, now) {
+  let sessions = 0; try { sessions = readFileSync(p.sessions, 'utf8').split('\n').filter(Boolean).length; } catch { sessions = 0; }
+  let errors = 0, lastError = null;
+  try { for (const l of readFileSync(p.log, 'utf8').split('\n')) if (/HOLD|refused|error|ALERT/i.test(l)) { errors += 1; lastError = l.slice(0, 300); } } catch { errors = 0; }
+  const H = state?.progress?.H ?? null; const hrs = elapsed ? elapsed / 3600000 : null;
+  return {
+    status_written_iso: new Date(now).toISOString(), sessions, restarts: Math.max(0, sessions - 1), error_lines: errors, last_error_line: lastError,
+    throughput_part_hours_per_hour: H !== null && hrs ? H / hrs : null, executions_per_hour: hrs ? finalized / hrs : null,
+    stop_request: readStopRequest(runDir),
   };
 }
 export function statusText(s) {
@@ -495,17 +565,19 @@ export function statusText(s) {
     `disk: ${gb(s.disk_used_bytes)} used of ${gb(s.disk_budget_bytes)} budget; ${gb(s.free_bytes)} free on the run filesystem; ${gb(s.wal_retired_bytes)} of WAL retired`,
     `last checkpoint: ${s.last_checkpoint ? `ord ${s.last_checkpoint.ord} ${s.last_checkpoint.file} at ${iso(s.last_checkpoint.mtime_ms)}` : 'none'}`,
     `last heartbeat: ${s.last_heartbeat ?? 'none'}`,
+    `sessions: ${s.sessions ?? '?'} (restarts ${s.restarts ?? '?'}); error lines in launcher.log: ${s.error_lines ?? '?'}`,
+    `stop request: ${s.stop_request ? `at ${s.stop_request.at_iso ?? 'now (unreadable request)'}${s.stop_request.drain ? ' (drain)' : ''}` : 'none'}`,
   ].join('\n');
 }
 
 // ---- CLI --------------------------------------------------------------------------------------------------------------
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  if (!['dry-run', 'start', 'run', 'resume', 'watchdog', 'prepare-clone', 'status'].includes(cmd)) fail(`unknown command ${cmd}`);
-  const o = { cmd, runDir: null, mirrorDir: null, cpus: null, dryRun: false, tmpBase: null, origin: null, commit: null, dir: null, diskBudgetGb: null };
+  if (!['dry-run', 'start', 'run', 'resume', 'watchdog', 'prepare-clone', 'status', 'stop'].includes(cmd)) fail(`unknown command ${cmd}`);
+  const o = { cmd, runDir: null, mirrorDir: null, cpus: null, dryRun: false, tmpBase: null, origin: null, commit: null, dir: null, diskBudgetGb: null, at: null, drain: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i], v = () => { const x = rest[++i]; if (x === undefined) fail(`${a} needs a value`); return x; };
-    if (a === '--disk-budget-gb') { o.diskBudgetGb = v(); parseBudgetGb(o.diskBudgetGb); } else if (a === '--run-dir') o.runDir = v(); else if (a === '--mirror-dir') o.mirrorDir = v(); else if (a === '--cpus') o.cpus = v(); else if (a === '--tmp-base') o.tmpBase = v(); else if (a === '--origin') o.origin = v(); else if (a === '--commit') o.commit = v(); else if (a === '--dir') o.dir = v(); else if (a === '--dry-run') o.dryRun = true;
+    if (a === '--at') o.at = v(); else if (a === '--drain') o.drain = true; else if (a === '--disk-budget-gb') { o.diskBudgetGb = v(); parseBudgetGb(o.diskBudgetGb); } else if (a === '--run-dir') o.runDir = v(); else if (a === '--mirror-dir') o.mirrorDir = v(); else if (a === '--cpus') o.cpus = v(); else if (a === '--tmp-base') o.tmpBase = v(); else if (a === '--origin') o.origin = v(); else if (a === '--commit') o.commit = v(); else if (a === '--dir') o.dir = v(); else if (a === '--dry-run') o.dryRun = true;
     else fail(`unknown argument ${a}`);
   }
   if (cmd !== 'dry-run' && cmd !== 'prepare-clone' && (!o.runDir || !o.runDir.startsWith('/'))) fail('--run-dir must be absolute');
@@ -513,6 +585,7 @@ export function parseArgs(argv) {
   if (['start', 'dry-run'].includes(cmd) && o.mirrorDir && !o.mirrorDir.startsWith('/')) fail('--mirror-dir must be absolute');
   if (cmd === 'prepare-clone' && (!o.origin || !o.commit || !o.dir)) fail('prepare-clone needs --origin, --commit and --dir');
   if (cmd === 'start' && !o.mirrorDir) fail('start needs --mirror-dir');
+  if ((o.at !== null || o.drain) && cmd !== 'stop') fail('--at and --drain belong to stop');
   return o;
 }
 
@@ -522,6 +595,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const done = (pr) => pr.then(out, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
   if (o.cmd === 'dry-run') out(dryRun(o));
   else if (o.cmd === 'status') { const st = tkStatus({ runDir: o.runDir }); process.stdout.write(`${statusText(st)}\n`); if (st.state === 'stopped-disk-guard' || st.state === 'hold' || st.state === 'hold-for-review') process.exitCode = 2; }
+  else if (o.cmd === 'stop') { const r = requestTkStop({ runDir: o.runDir, at: o.at, drain: o.drain }); out(r); }
   else if (o.cmd === 'start') done(start(o));
   else if (o.cmd === 'prepare-clone') done(prepareClone(o));
   else if (o.cmd === 'watchdog') {
@@ -537,5 +611,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       process.stdout.write(`${vmForkLine(vmForkCount(), sessionStartFork(o.runDir) ?? undefined)}\n`); // E-R18-3 (5); R18-A finding 3
       if (r.alert) { process.stdout.write(`ALERT: ${r.alert}\n`); process.exitCode = 2; }
     } catch (e) { process.stdout.write(`ALERT: watchdog could not decide: ${e.message}\n`); process.exitCode = 3; }
-  } else done(work(o).then((r) => { if (r && r.status === 'STOPPED-DISK-GUARD') process.exitCode = 4; return r; }));
+  } else done(work(o).then((r) => { if (r && r.status === 'STOPPED-DISK-GUARD') process.exitCode = 4; if (r && r.status === 'STOPPED-OPERATOR') process.exitCode = 5; return r; }));
 }

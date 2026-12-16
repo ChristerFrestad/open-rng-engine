@@ -226,3 +226,100 @@ test('smoke: scales part_outcomes only, labels every row as not evidence, refuse
   assert.equal(rows.length, 2); assert.ok(rows.every((r) => r.label === SMOKE_LABEL && r.finalized === true && r.wal_retired === 246 && r.wal_projected > 0));
   assert.match(rows[0].run_id, /^smoke-t-e0000$/);
 });
+
+import { fitEntries, projectTk, PROJECTION_LABEL } from '../verification/ops/a25-8-tk-project.mjs';
+
+const smokeRow = (entry, outcomes, wall_ms) => ({ label: SMOKE_LABEL, entry, finalized: true, outcomes, wall_ms });
+test('projection: a two-scale fit recovers fixed cost and per-outcome wall; one scale is an upper bound', () => {
+  const f = fitEntries([smokeRow('e', 1000, 1500), smokeRow('e', 3000, 3500), smokeRow('g', 1000, 800)]);
+  assert.equal(f.e.fit, 'two-scale'); assert.ok(Math.abs(f.e.a - 500) < 1e-9); assert.ok(Math.abs(f.e.b - 1) < 1e-12);
+  assert.deepEqual(f.g, { a: 0, b: 0.8, fit: 'one-scale' });
+  assert.throws(() => fitEntries([{ ...smokeRow('e', 1, 1), label: 'x' }]), /smoke label/);
+  assert.throws(() => fitEntries([{ ...smokeRow('e', 1, 1), finalized: false }]), /not finalized/);
+});
+test('projection: the frozen 255-execution plan, H against the stop target, extra fill rounds capped at 3', () => {
+  const m = L.materialize(L.loadKTests());
+  const keys = [...new Set(m.tk.executions.map((x) => x.entry))];
+  const slow = Object.fromEntries(keys.map((k) => [k, { a: 0, b: 1e-3, fit: 'one-scale' }]));
+  const p = projectTk({ fit: slow, executions: m.tk.executions });
+  assert.equal(p.label, PROJECTION_LABEL); assert.equal(p.executions, 255); assert.equal(p.w_parts, 8);
+  assert.ok(p.planned.h_part_hours > 0 && Math.abs(p.planned.h_part_hours - 8 * p.planned.wall_h) < 1e-6);
+  const need = Math.ceil(715.9 / p.planned.h_part_hours);
+  if (p.planned.h_part_hours >= 715.9) assert.equal(p.extra_fill_rounds, 0);
+  const fast = Object.fromEntries(keys.map((k) => [k, { a: 0, b: 1e-9, fit: 'one-scale' }]));
+  const q = projectTk({ fit: fast, executions: m.tk.executions });
+  assert.equal(q.extra_fill_rounds, 3); assert.equal(q.hold_risk, true); assert.equal(q.stop_h_met, false);
+  assert.ok(need >= 1);
+  assert.throws(() => projectTk({ fit: {}, executions: m.tk.executions }), /no smoke rows/);
+});
+
+
+test('stop: --at must carry a zone; the request file records at, drain and the request time; due only once at_ms has passed; unreadable = due now', async () => {
+  const x = await launched('stopreq');
+  assert.throws(() => L.requestTkStop({ runDir: x.runDir, at: '2026-12-17T08:00:00' }), /with a zone/);
+  const o = L.requestTkStop({ runDir: x.runDir, at: '2026-12-17T08:00:00+01:00', now: 0 });
+  assert.equal(o.at_ms, Date.parse('2026-12-17T07:00:00Z')); assert.equal(o.drain, false);
+  assert.equal(L.stopDue(x.runDir, o.at_ms - 1), null); assert.equal(L.stopDue(x.runDir, o.at_ms).at_ms, o.at_ms);
+  writeFileSync(join(x.runDir, L.STOP_REQUEST), 'not json');
+  assert.equal(L.stopDue(x.runDir, 0).unreadable, true);
+  const d = dirs('no-record'); assert.throws(() => L.requestTkStop({ runDir: d.runDir }), /no launch record/);
+  assert.equal(L.parseArgs(['stop', '--run-dir', '/r', '--at', '2026-12-17T08:00:00+01:00', '--drain']).drain, true);
+  assert.throws(() => L.parseArgs(['resume', '--run-dir', '/r', '--at', 'x']), /belong to stop/);
+});
+
+test('worker: a due stop between executions starts nothing (no key drawn), ends stopped-operator; the watchdog does not resume it; resume consumes the request and finishes with no redraw', async () => {
+  const x = await launched('opstop-between');
+  const cli = fakeCli(); let now = 1000;
+  const plans = [walPlan('s0', [[10]], 1, 10), walPlan('s1', [[10]], 1, 10)];
+  let calls = 0;
+  const stopAfterFirst = () => (calls++ >= 1 ? { at_ms: 0, at_iso: 'x', drain: false } : null);
+  const r = await W(x, { startOrResume: cli.fn, runTk: fakeTk(plans), stopCheck: stopAfterFirst, now: () => now });
+  assert.equal(r.status, 'STOPPED-OPERATOR'); assert.match(r.why, /execution 1 \(s1\) not started: operator stop/);
+  assert.equal(cli.draws, 1); assert.equal(existsSync(join(x.runDir, 'ex', '0001', 'plan.json')), false);
+  assert.equal(JSON.parse(readFileSync(join(x.runDir, 'tk-state.json'), 'utf8')).status, 'stopped-operator');
+  assert.ok(existsSync(join(x.runDir, L.STATUS_FILE)));
+  const wd = L.tkWake({ runDir: x.runDir, cpus: '2-7', seams: { readBootId: () => 'b1', readBtime: () => 1, pidAlive: () => false, spawnDetached: () => assert.fail('no spawn') } });
+  assert.deepEqual([wd.act, wd.why, wd.alert], [false, 'tk-stopped-operator', null]);
+  L.requestTkStop({ runDir: x.runDir, now: 5 });
+  now = 2000;
+  const r2 = await W(x, { startOrResume: cli.fn, runTk: fakeTk(plans), now: () => now });
+  assert.equal(r2.status, 'COUNT-DONE'); assert.equal(cli.draws, 2);
+  assert.equal(existsSync(join(x.runDir, L.STOP_REQUEST)), false); assert.ok(existsSync(join(x.runDir, 'stop-request.consumed-2000.json')));
+  assert.deepEqual(cli.calls.map((c) => c.cmd), ['start', 'resume', 'start']); // the finalized execution is only re-read
+});
+
+test('worker: a due stop with an execution in flight asks the supervisor for the operator stop (host-maintenance) once, ends stopped-operator, and a scheduled request survives a watchdog-style resume until due', async () => {
+  const x = await launched('opstop-inflight');
+  let release; const gate = new Promise((res) => { release = res; });
+  const cli = fakeCli({ hold: async () => { await gate; return { status: 'hold', why: 'operator-stop' }; } });
+  const stops = []; let due = false;
+  const r = await W(x, { startOrResume: cli.fn, runTk: fakeTk([walPlan('f0', [[10]], 1, 10)]), ctlMs: 5,
+    stopCheck: () => { const v = due ? { at_ms: 1, at_iso: 't', drain: false } : null; due = true; return v; },
+    requestStop: async (o) => { stops.push(o); setTimeout(release, 20); return 'ctl'; } });
+  assert.equal(r.status, 'STOPPED-OPERATOR'); assert.match(r.why, /stopped in flight/);
+  assert.equal(stops.length, 1); assert.deepEqual({ role: stops[0].role, reason: stops[0].reason, runDir: stops[0].runDir }, { role: 'supervisor', reason: 'host-maintenance', runDir: join(x.runDir, 'ex', '0000') });
+  const y = await launched('opstop-future');
+  L.requestTkStop({ runDir: y.runDir, at: '2099-01-01T08:00:00+01:00' });
+  writeFileSync(join(y.runDir, 'tk-state.json'), JSON.stringify({ status: 'running' }));
+  const r3 = await W(y, { startOrResume: fakeCli().fn, runTk: fakeTk([walPlan('g0', [[10]], 1, 10)]) });
+  assert.equal(r3.status, 'COUNT-DONE'); assert.ok(existsSync(join(y.runDir, L.STOP_REQUEST)), 'a not-yet-due request is kept');
+});
+
+test('worker: drain lets the execution in flight finish and stops before the next one', async () => {
+  const x = await launched('opstop-drain');
+  const cli = fakeCli(); const stops = [];
+  const plans = [walPlan('d0', [[10]], 1, 10), walPlan('d1', [[10]], 1, 10)];
+  let n = 0;
+  const r = await W(x, { startOrResume: cli.fn, runTk: fakeTk(plans), ctlMs: 1, requestStop: async (o) => { stops.push(o); },
+    stopCheck: () => (n++ >= 1 ? { at_ms: 0, at_iso: 'x', drain: true } : null) });
+  assert.equal(r.status, 'STOPPED-OPERATOR'); assert.equal(stops.length, 0); assert.equal(cli.draws, 1);
+});
+
+test('status: the status file carries progress, throughput, disk, restarts, error lines, last checkpoint and the stop request', async () => {
+  const x = await launched('statusfile');
+  await W(x, { startOrResume: fakeCli().fn, runTk: fakeTk([walPlan('t0', [[10]], 1, 10)]) });
+  const s = JSON.parse(readFileSync(join(x.runDir, L.STATUS_FILE), 'utf8'));
+  for (const k of ['state', 'H_part_hours', 'throughput_part_hours_per_hour', 'executions_per_hour', 'disk_used_bytes', 'free_bytes', 'restarts', 'error_lines', 'last_checkpoint', 'stop_request', 'status_written_iso']) assert.ok(k in s, k);
+  assert.equal(s.state, 'done'); assert.equal(s.restarts, 0); assert.ok(s.last_checkpoint);
+  assert.match(L.statusText(L.tkStatus({ runDir: x.runDir })), /restarts 0/);
+});
