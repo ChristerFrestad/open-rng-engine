@@ -54,6 +54,11 @@ function drive(cfg) {
 }
 
 const snap = (st) => JSON.stringify(Object.fromEntries(Object.entries(st).map(([k, v]) => [k, v.accs ? { d: v.d, k: v.k } : { d: v.d, digest: v.digest }])));
+// Strict oracle check: every listed event kind must be present. A finding does not stand in for a hold.
+export function fixtureOracleMatch(events, oracle) {
+  const kinds = new Set((events ?? []).map((o) => o.kind));
+  return Array.isArray(oracle?.events) && oracle.events.every((k) => kinds.has(k));
+}
 
 export async function runSmoke({ runDir, mirrorDir, countRunDir, kTests }) {
   assertIsolatedRoots({ runDir, mirrorDir, countRunDir });
@@ -85,8 +90,7 @@ export async function runSmoke({ runDir, mirrorDir, countRunDir, kTests }) {
   const fx2 = drive({ runDir: fxDir, bootFile: fxBoot, planShape: { M: 3000, N: 2, S: 3, B: 32 } });
   const ev = readEventsFailClosed(fxDir, { key: E.KEY, plan: E.a8Plan({ M: 3000, N: 2, S: 3, B: 32, extra: { fault_injection: true } }) });
   const oracle = INJ_ORACLE['J2-a-helper'];
-  const kinds = new Set(ev.events.map((o) => o.kind));
-  const oracle_match = fx2.out?.status === oracle.terminal && oracle.events.every((k) => kinds.has(k) || k === 'hold' && (kinds.has('hold') || kinds.has('finding')));
+  const oracle_match = fx2.out?.status === oracle.terminal && fixtureOracleMatch(ev.events, oracle);
   const findings = ev.events.filter((o) => o.kind === 'finding');
   const foreign = findings.filter((o) => !injectedCause(o, { kind: 'fixture', case: 'J2-a-helper' }));
 

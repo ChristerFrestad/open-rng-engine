@@ -4,7 +4,7 @@
 // After finalize the key is gone: a pre-destroy mac-verify-receipt.json is accepted when its
 // events_sha256 matches the files; otherwise the read is disclosed as mac_chain UKJENT.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, openSync, writeSync, fsyncSync, closeSync, mkdirSync, linkSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, openSync, writeSync, fsyncSync, closeSync, mkdirSync, linkSync, unlinkSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { verifyEvents, eventsGenesis, EventsError } from '../harness/a25-8-events.mjs';
 import { splitKey, macFn, zeroKeys } from '../harness/a25-8-ckpt.mjs';
@@ -37,6 +37,8 @@ function parseKeylessLine(line, file, idx) {
   return o;
 }
 
+// Keyless parse: every complete line must be well formed. seq must be contiguous from 0 across
+// EVENTS.s<n> files. This path does not check mirror byte-identity (that is the close-out view).
 function readKeyless(runDir) {
   const events = [];
   const local = join(runDir, 'run');
@@ -45,7 +47,12 @@ function readKeyless(runDir) {
     if (text !== '' && !text.endsWith('\n')) throw new EventsError(`torn-tail ${f}`);
     const lines = text.split('\n');
     lines.pop();
-    lines.forEach((l, idx) => { if (l === '') throw new EventsError(`malformed ${f} line ${idx}: empty`); events.push(parseKeylessLine(l, f, idx)); });
+    lines.forEach((l, idx) => {
+      if (l === '') throw new EventsError(`malformed ${f} line ${idx}: empty`);
+      const o = parseKeylessLine(l, f, idx);
+      if (o.seq !== events.length) throw new EventsError(`seq ${o.seq} at ${f} line ${idx}, expected ${events.length}`);
+      events.push(o);
+    });
   }
   return events;
 }
@@ -63,7 +70,7 @@ function readKeyed(runDir, key, plan) {
       const st = start ?? { prevTag: eventsGenesis(mac, { run_id: plan.run_id, plan_digest: plan.plan_digest }), seq: 0 };
       const v = verifyEvents(mac, buf, { run_id: plan.run_id, plan_digest: plan.plan_digest, start: st });
       events.push(...v);
-      start = { prevTag: v.headTag ?? mac, seq: st.seq + v.length };
+      start = { prevTag: v.headTag ?? st.prevTag, seq: st.seq + v.length };
       // verifyEvents without start does not set headTag; recompute from the last line tag.
       const text = buf.toString('utf8');
       const last = text.trimEnd().split('\n').filter(Boolean).at(-1);
@@ -100,8 +107,8 @@ function writeReceiptFsync(path, bytes, { replace = false } = {}) {
   const tmp = `${path}.tmp.${process.pid}`;
   const fd = openSync(tmp, 'wx', 0o600);
   try { writeSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
-  if (existsSync(path) && replace) unlinkSync(path);
-  try { linkSync(tmp, path); } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+  if (replace) renameSync(tmp, path);
+  else { try { linkSync(tmp, path); } finally { try { unlinkSync(tmp); } catch { /* gone */ } } }
   const dfd = openSync(dirname(path), 'r'); try { fsyncSync(dfd); } finally { closeSync(dfd); }
   return 'written';
 }

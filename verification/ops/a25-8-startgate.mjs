@@ -24,15 +24,16 @@ function loadClass(root, injFlag) {
   return entries.map((e) => {
     const dir = join(root, e.dir ?? `ex/${String(e.ord).padStart(4, '0')}`);
     const planPath = join(dir, 'plan.json');
-    const plan = existsSync(planPath) ? JSON.parse(readFileSync(planPath, 'utf8')) : { run_id: e.run_id, plan_digest: e.plan_digest ?? '00'.repeat(32) };
-    const keyPath = existsSync(join(dir, 'keys')) ? null : null;
-    const rd = readEventsFailClosed(dir, { key: keyPath, plan });
+    const plan = existsSync(planPath) ? JSON.parse(readFileSync(planPath, 'utf8')) : null;
+    const rd = readEventsFailClosed(dir, { key: null, plan });
     if (e.events_sha256 && e.events_sha256 !== rd.events_sha256) throw new Error(`startgate: events_sha256 mismatch ord ${e.ord}`);
     const exec = { kind: e.kind ?? (injFlag ? 'fixture' : 'count'), case: e.case, kill: e.kill };
+    const injected = (o) => injectedCause(o, exec);
+    const foreign_findings = injFlag ? rd.events.filter((o) => o.kind === 'finding' && !injected(o)).length : 0;
     return {
       run_id: e.run_id, ord: e.ord, events_sha256: rd.events_sha256, events: rd.events,
       mac_chain: rd.mac_chain, disclosure: rd.disclosure,
-      injectedCause: (o) => injectedCause(o, exec),
+      injectedCause: injected, foreign_findings,
     };
   });
 }
@@ -40,7 +41,8 @@ function loadClass(root, injFlag) {
 export function runStartGate({ countRoot, injRoot = null, headSha = null } = {}) {
   if (!countRoot) throw new Error('startgate: countRoot required');
   const count = loadClass(countRoot, false);
-  const inj = injRoot && existsSync(injRoot) ? loadClass(injRoot, true) : [];
+  if (injRoot && !existsSync(injRoot)) throw new Error(`startgate: --inj-root does not exist: ${injRoot}`);
+  const inj = injRoot ? loadClass(injRoot, true) : [];
   const built = buildReferenceList({ count, inj });
   if (built.status !== 'ok') return { status: built.status, why: built.why, finding: true, reference_list: built.reference_list };
   const counted = kRefH({ count, inj });

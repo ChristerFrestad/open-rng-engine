@@ -28,3 +28,5 @@ R-FI 3: `injectedCause(o, exec)` is true only for a FINDING whose `cause` matche
 | T-RSS | complete | session-end | 0 | none (no injected fault) |
 
 Replay executions (24 = 3 classes × 8 kill offsets) are not fixture rows. After kill at the planned offset and an admissible resume, the composed parts must be byte-identical to the same-environment uninterrupted reference.
+
+`during fdatasync` has no deterministic JS hook; that window is covered by the random-point `kill -9` pass plus the `fsync-error` fixture.

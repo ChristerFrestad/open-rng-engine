@@ -176,7 +176,7 @@ test('kRefH/startGate runner reads COUNT + INJ dirs, discloses keyless COUNT his
   const countRoot = join(d, 'count'); const injRoot = join(d, 'inj');
   mkdirSync(join(countRoot, 'ex', '0000', 'run'), { recursive: true });
   mkdirSync(join(injRoot, 'ex', '0000', 'run'), { recursive: true });
-  const hb = (t) => ({ kind: 'hb', boot_id: 'b', t_mono_ns: String(t), parts: [{ part: 'S01/0', helper_live: true }], seq: 1, run_id: 'c' });
+  const hb = (t) => ({ kind: 'hb', boot_id: 'b', t_mono_ns: String(t), parts: [{ part: 'S01/0', helper_live: true }], run_id: 'c' });
   const writeEv = (dir, objs) => {
     const body = objs.map((o, i) => `${JSON.stringify({ seq: i, run_id: 'c', ...o })}\t${'cd'.repeat(32)}\n`).join('');
     writeFileSync(join(dir, 'run', 'EVENTS.s1'), body);
@@ -198,6 +198,54 @@ test('kRefH/startGate runner reads COUNT + INJ dirs, discloses keyless COUNT his
   assert.equal(cli.status, 0, cli.stderr);
   const out = JSON.parse(cli.stdout);
   assert.equal(out.k_ref, 1);
+  const injRow = r.reference_list.find((x) => x.inj === true);
+  assert.ok(injRow, 'INJ row present');
+  assert.equal(injRow.foreign_findings, 1, 'foreign finding is recorded on the INJ reference_list row');
+});
+
+test('startGate fails closed when --inj-root is provided but missing', async () => {
+  const G = await import('../verification/ops/a25-8-startgate.mjs');
+  const d = mkdtempSync(join(SCR, 'miss-'));
+  const countRoot = join(d, 'count');
+  mkdirSync(join(countRoot, 'ex', '0000', 'run'), { recursive: true });
+  const body = `${JSON.stringify({ seq: 0, run_id: 'c', kind: 'hb', boot_id: 'b', t_mono_ns: '0', parts: [{ part: 'S01/0', helper_live: true }] })}\t${'cd'.repeat(32)}\n${JSON.stringify({ seq: 1, run_id: 'c', kind: 'hb', boot_id: 'b', t_mono_ns: String(3.6e12), parts: [{ part: 'S01/0', helper_live: true }] })}\t${'cd'.repeat(32)}\n`;
+  writeFileSync(join(countRoot, 'ex', '0000', 'run', 'EVENTS.s1'), body);
+  writeFileSync(join(countRoot, 'reference-list.json'), JSON.stringify({ class: 'count', entries: [{ ord: 0, run_id: 'c', events_sha256: sha(body), dir: 'ex/0000' }] }));
+  const missing = join(d, 'no-such-inj-root');
+  assert.throws(() => G.runStartGate({ countRoot, injRoot: missing }), /inj-root|exist|missing/i);
+  const cli = spawnSync(process.execPath, ['verification/ops/a25-8-startgate.mjs', '--count-root', countRoot, '--inj-root', missing], { encoding: 'utf8', cwd: E.ROOT });
+  assert.notEqual(cli.status, 0);
+  assert.match(cli.stderr, /inj-root|exist|missing/i);
+});
+
+test('keyed reader keeps the chain across an empty EVENTS.s1 followed by a non-empty EVENTS.s2', async () => {
+  const R = await import('../verification/ops/a25-8-events-read.mjs');
+  const { createEvents, eventsGenesis } = await import('../verification/harness/a25-8-events.mjs');
+  const d = mkdtempSync(join(SCR, 'emp-'));
+  const runDir = join(d, 'run');
+  mkdirSync(join(runDir, 'run'), { recursive: true });
+  const plan = E.a8Plan({ extra: { fault_injection: true } });
+  writeFileSync(join(runDir, 'run', 'EVENTS.s1'), '');
+  const mac = macFn(splitKey(E.KEY, plan.run_id).K_mac);
+  const chunks = [];
+  const io = { appendLocal: (b) => chunks.push(Buffer.from(b)), appendMirror: () => {}, syncLocal: () => {}, syncMirror: () => {} };
+  const state = { prevTag: eventsGenesis(mac, { run_id: plan.run_id, plan_digest: plan.plan_digest }), seq: 0 };
+  const append = createEvents(io, mac, state, { boot_id: 'boot-1', run_id: plan.run_id });
+  append({ kind: 'session', session: 2, boot_id: 'boot-1' });
+  writeFileSync(join(runDir, 'run', 'EVENTS.s2'), Buffer.concat(chunks));
+  const keyed = R.readEventsFailClosed(runDir, { key: E.KEY, plan });
+  assert.equal(keyed.mac_chain, 'verified');
+  assert.equal(keyed.events.length, 1);
+  assert.equal(keyed.events[0].kind, 'session');
+});
+
+test('oracle event check requires every listed kind; finding does not substitute for hold', async () => {
+  const D = await import('../verification/ops/a25-8-inj-run.mjs');
+  const INJ = await import('../verification/harness/a25-8-inj.mjs');
+  const oracle = INJ.INJ_ORACLE['J2-a-helper'];
+  assert.equal(D.fixtureOracleMatch([{ kind: 'finding' }, { kind: 'hold' }], oracle), true);
+  assert.equal(D.fixtureOracleMatch([{ kind: 'finding' }], oracle), false, 'hold absent must fail');
+  assert.equal(D.fixtureOracleMatch([{ kind: 'hold' }], oracle), false, 'finding absent must fail');
 });
 
 test('INJ driver refuses a run root that overlaps a COUNT directory; dry-run writes nothing and records HEAD', async () => {
