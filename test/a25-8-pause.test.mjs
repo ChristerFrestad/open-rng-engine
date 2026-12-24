@@ -93,6 +93,7 @@ for (const [name, dm, dw] of [['(b) dw +2 h, dm +2 h', H2, 7200000], ['(c) dm +2
     assert.equal(r.status, 'hold-for-review', JSON.stringify(r));
     const g = kinds(d, 'clock-gap'); assert.equal(g.length, 1); assert.equal(g[0].class, 'review');
     assert.equal(kinds(d, 'hold-for-review').length, 1); assert.equal(kinds(d, 'finding').length, 0); assert.equal(kinds(d, 'discard').length, 0);
+    assert.equal(typeof kinds(d, 'hold-for-review')[0].why, 'string'); assert.match(kinds(d, 'hold-for-review')[0].why, /review clock-gap/);
     const pz = kinds(d, 'pause'); assert.equal(pz.length, 1, 'R18 F2: the tick gap is also a PAUSE line'); assert.equal(pz[0].cap, 'single'); assert.deepEqual(pz[0].extended, [], 'dm >= G: case 2 re-arms, no extension');
     const e = ev(d); const gi = e.findIndex((o) => o.kind === 'clock-gap');
     assert.ok(e.slice(gi).some((o) => o.kind === 'commit'), 'the in-flight segment commits (re-armed, no timeout on the review tick)');
@@ -150,6 +151,7 @@ reg('T-PAUSE (h) four pure gaps in one part: the 4th sets HOLD-FOR-REVIEW (C3)',
   assert.equal(r.status, 'hold-for-review', JSON.stringify(r));
   const g = kinds(d, 'clock-gap'); assert.equal(g.length, 4); assert.ok(g.every((x) => x.class === 'pure'));
   const h = kinds(d, 'hold-for-review'); assert.equal(h.length, 1); assert.deepEqual(h[0].clock_gap_seqs, [g[3].seq]);
+  assert.equal(typeof h[0].why, 'string'); assert.match(h[0].why, /C3 cap/);
 });
 
 reg("T-PAUSE (h') three pure, then a review 4th: HFR, re-arm, a helper still silent W later is FINDING + HOLD", async () => {
@@ -278,6 +280,7 @@ reg('T-PAUSE (n) E-R18-2: run wall >= 10 h, cumulative pauses > 50 % of it => HO
   assert.ok(pz.every((p) => p.run_wall_ms >= PAUSE_RULE.cum_min_run_wall_s * 1000));
   assert.ok(pz[60].cum_pause_ms > PAUSE_RULE.cum_frac * pz[60].run_wall_ms && pz[59].cum_pause_ms <= PAUSE_RULE.cum_frac * pz[59].run_wall_ms);
   assert.deepEqual(kinds(d, 'hold-for-review').map((h) => h.clock_gap_seqs), [[pz[60].seq]]);
+  assert.match(kinds(d, 'hold-for-review')[0].why, /pause cap cumulative/);
   assert.equal(kinds(d, 'finding').length, 0, 'every pause extended the deadline');
 });
 reg('T-PAUSE (n2) E-R18-2: run wall >= 10 h, cumulative pauses at 49.97 % (60 x 599 s) => no cap, the run completes', async () => {
@@ -296,7 +299,7 @@ test('R18 F2 pauseTick unit: extension by the gap (never past now), single cap, 
     assert.equal(o.cap, null); assert.equal(l1.lastMono, 160n * S); assert.equal(l2.lastMono, 70n * S); assert.equal(out.filter((x) => x.kind === 'hold-for-review').length, 0);
     assert.equal(ctx.pause.cum_ms, 60000); }
   { const l = { lastMono: 199n * S }; const { ctx } = mk(new Map([['a', l]]), 0, 0); pauseTick(ctx, 60n * S, 60000, 200n * S, 10_000_000, true); assert.equal(l.lastMono, 200n * S, 'never past now'); }
-  { const { ctx, out } = mk(new Map(), 0, 0); const o = pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 1e9, true); assert.equal(o.cap, 'single'); assert.deepEqual(out.at(-1).clock_gap_seqs, [1]); }
+  { const { ctx, out } = mk(new Map(), 0, 0); const o = pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 1e9, true); assert.equal(o.cap, 'single'); assert.deepEqual(out.at(-1).clock_gap_seqs, [1]); assert.match(out.at(-1).why, /pause cap single/); }
   { const { ctx, out } = mk(new Map(), 0, 0); const o = pauseTick(ctx, 3601n * S, 3601000, 9000n * S, 1e9, false); assert.equal(o.cap, 'single'); assert.equal(out.length, 1, 'dm >= G: case 2 sets the HOLD-FOR-REVIEW'); }
   // CoS 20:30 10 h floor, both sides: a cumulative total over 50 % is no cap 1 ms before 10 h of run wall, a cap at 10 h
   { const { ctx, out } = mk(new Map(), 18_000_000, 0); const o = pauseTick(ctx, 51n * S, 51000, 99000n * S, 35_999_999, true); assert.equal(o.cap, null); assert.equal(out.length, 1); }
@@ -384,7 +387,7 @@ const MUT = [
   { id: 'M-A8-R18e', kills: ['f'], edits: [["runWall >= PAUSE_RULE.cum_min_run_wall_s * 1000 && cum >", "cum >"]] }, // CoS 20:30: no 10 h floor
   { id: 'M-A8-R18f', kills: ['n2'], edits: [["cum_frac: 0.50, cum_min", "cum_frac: 0.10, cum_min"]] }, // E-R18-2: the old 10 % cap
   { id: 'M-A8-R18g', kills: ['n'], edits: [["cum_frac: 0.50, cum_min", "cum_frac: 0.90, cum_min"]] }, // E-R18-2: a cap that never trips in the test
-  { id: 'M-A8-R18b', kills: ['n'], edits: [["if (cap && extend) setHfr(ctx, [o.seq]);", ""]] }, // R18 F2: caps silently extend
+  { id: 'M-A8-R18b', kills: ['n'], edits: [["if (cap && extend) setHfr(ctx, [o.seq], `pause cap ${cap}`);", ""]] }, // R18 F2: caps silently extend
   { id: 'M-A8-R18c', kills: ['m'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2", "if (dm > 0n) { // R18 F2"]] }, // R18 F2: a pause read from ordinary ticks (a hang extended away)
   { id: 'M-A8-R18d', kills: ['k'], edits: [["if (dm > BigInt(PAUSE_RULE.tick_gap_s) * NS) { // R18 F2", "if (false) { // R18 F2"]] }, // R18 F2: no pause detection
   { id: 'M-A8-R20a', kills: ['o'], edits: [["if (pz.kind === 'pause' && dm >= G", "if (false && dm >= G"]] }, // E-R18-3 (3): 600-3600 s back to review

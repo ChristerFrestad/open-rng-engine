@@ -129,7 +129,9 @@ export async function startOrResume(o, deps = null) {
     try {
       const b = d.bind(plan, o.runDir);
       let ctxRef = null;
-      const onTerm = () => { const code = ctxRef ? d.supervisorSigterm(ctxRef) : null; if (code !== null) process.exit(code); };
+      // Do not process.exit here: that skips withEvidenceGrant's finally (G-60) and the caller's cleanup. Ack, set the
+      // handled-SIGTERM exit code, and let runSession return so the grant closes and the launcher can record the stop.
+      const onTerm = () => { const code = ctxRef ? d.supervisorSigterm(ctxRef) : null; if (code !== null) process.exitCode = code; };
       process.on('SIGTERM', onTerm);
       // K1/K2 + M-C (CoS 23:35): finalize is passed on EVERY session, so a run that completed (or whose finalize failed)
       // is finalized by the next resume. The composition write is idempotent: an existing composition.json must be
@@ -166,7 +168,7 @@ export async function startOrResume(o, deps = null) {
         let f; try { f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize }); } catch (e) { return named(e); }
         return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null, ...(f.status === 'finalized' ? {} : { why: f.why ?? null }) };
       }
-      return { status: r.status, why: r.why ?? null, session: r.session ?? null };
+      return { status: r.status, why: r.status === 'stopped' ? (r.why ?? 'operator-stop') : (r.why ?? null), session: r.session ?? null };
     } finally { key.fill(0); }
   });
 }
@@ -177,7 +179,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (o.cmd === 'status') out(status(o));
   else if (o.cmd === 'stop') out({ request: requestStop(o) });
   else if (o.cmd === 'lift') out({ request: requestLift(o) });
-  else startOrResume(o).then(out, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
+  else startOrResume(o).then((x) => { out(x); if (x && x.status === 'stopped' && (process.exitCode == null || process.exitCode === 0)) process.exitCode = 143; }, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
 }
 
 // M-C: write once, or verify byte-identity of the existing file (a different file is refused, never overwritten).
