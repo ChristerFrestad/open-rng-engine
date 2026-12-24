@@ -5,12 +5,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, lstatSync, readdirSync } from 'node:fs';
 import { runChecked as runCheckedLib } from './run-checked-lib.mjs';
+import { toolsCiCopy } from './fixtures/tools-ci-copy.mjs';
 import { N19_OPT_OUT_ENV } from '../tools/ci/import-allowlist.mjs';
 import { scanTree, scanFile, writeFixture, BAD, BAD_PATH, BAD_EXTRA, GUARD_OK, selfTest, strip, entropyTriggers, READ_NAME_ALLOW, BAD_REASON, SELF_TEST_EXTRA_CASES, GLOBALTHIS_MEMBERS_ALLOWED, PROCESS_MEMBERS_ALLOWED, COMPUTED_LITERAL_KEYS_ALLOWED, REFLECTIVE_BASES } from '../tools/ci/import-allowlist.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
+// L-R8-2 (CoS 05:52): M-167 mutants are written into a temp copy of tools/ci, not the repo tree (created on first use)
+let CI_COPY = null; const ciCopy = () => (CI_COPY ??= toolsCiCopy(ROOT, 'm167')).ci;
 const EXPECT = {
   'namespace-import': 'namespace-import', 'default-import': 'default-import', 'require-crypto': 'require-crypto',
   'dynamic-import': 'dynamic-import', 'process-binding': 'process-binding', 'process-getBuiltinModule': 'process-binding',
@@ -441,6 +444,105 @@ test('M-A17-1: a child that outlives its limit fails with an explicit TIMEOUT, n
   assert.equal(ok.stdout.trim(), 'ok');
 });
 
+// L-R10-2 / FLAKE-MA17-1 (CONTROL-RESULT-10 97230484; CoS 10:15): a child killed BEFORE its backstop preload proved
+// itself (forced: test/fixtures/pre-proof-child.cjs runs via --require, before the NODE_OPTIONS --import preload) is
+// reported as the kill (TIMEOUT / killed by signal), with the same exact messages as M-A17-1, and raises no proof alarm
+// (process.exitCode untouched). A child that EXITS without the proof stays the fail-closed proof failure.
+const PRE_PROOF = join(ROOT, 'test/fixtures/pre-proof-child.cjs');
+test('L-R10-2: a sleeper killed by its limit before it proves fails with the explicit TIMEOUT (deterministic pre-proof kill)', () => {
+  const ec = process.exitCode;
+  assert.throws(
+    () => runChecked('sleeper', ['--require', PRE_PROOF, '-e', 'setTimeout(() => {}, 30000)'], { timeoutMs: 300, env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }),
+    (e) => e instanceof assert.AssertionError && /^TIMEOUT: sleeper child killed after 300 ms \(signal SIGKILL\)/.test(e.message),
+  );
+  assert.equal(process.exitCode, ec, 'a child stopped by the parent limit before it proves raises no proof alarm (L-R11-1: a note only)');
+});
+test('L-R10-2: a child that exits 0 before it proves is still the fail-closed proof failure (in its own process)', () => {
+  const lib = new URL('./run-checked-lib.mjs', import.meta.url).href;
+  const inner = `import { runChecked } from ${JSON.stringify(lib)};
+try { runChecked('pre-exit', ['--require', ${JSON.stringify(PRE_PROOF)}, '-e', '0'], { timeoutMs: 60000, env: { ...process.env, PRE_PROOF_MODE: 'exit' } }); console.log('NO-THROW'); }
+catch (e) { console.log('THREW ' + e.message); }`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL' });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.match(r.stdout, /^THREW CHILD-FAILED: pre-exit child did not run \(entropy-backstop: node child did not prove the backstop is loaded \(spawnSync\)\)$/m, `${r.stdout}\n${r.stderr}`);
+  assert.equal(r.status, 1, 'the proof failure sets the exit code');
+});
+
+// L-R11-1 (CONTROL-RESULT-11 d95da112; CoS 12:37): only the parent's own limit (ETIMEDOUT; ENOBUFS dropped by L-R12-1) exempts an unproven
+// sync child, and it still records a proof-failure note. A child that SIGNALS ITSELF before it proves (here: writes
+// stdout, then SIGTERMs itself) is the fail-closed proof failure: the hook throws and the parent's exit code is 1. 88a23a6
+// exempted every signal (the stdout came back, no proofFailures entry, exit 0). Runs in a preloaded nested parent.
+const BS_URL = new URL('../tools/ci/entropy-backstop.mjs', import.meta.url).href;
+const preloadEnv = (extra = {}) => { const env = { ...process.env, ...extra }; if (!/entropy-backstop/.test(env.NODE_OPTIONS ?? '')) env.NODE_OPTIONS = `--import ${BS_URL} ${env.NODE_OPTIONS ?? ''}`.trim(); return env; };
+test('L-R11-1: a sync child that SIGTERMs itself before it proves is the proof failure, not exempt (self-signal)', () => {
+  const inner = `import { spawnSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
+let out = 'NO-THROW';
+try { const r = spawnSync(process.execPath, ['--require', ${JSON.stringify(PRE_PROOF)}, '-e', '0'], { encoding: 'utf8', env: { ...process.env, PRE_PROOF_MODE: 'term' } }); out += ' ' + r.signal + ' ' + JSON.stringify(r.stdout); }
+catch (e) { out = 'THREW ' + e.message; }
+console.log(out); console.log('failures=' + B.proofFailures.length + ' notes=' + (B.proofNotes ? B.proofNotes.length : 'none'));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.match(r.stdout, /^THREW entropy-backstop: node child did not prove the backstop is loaded \(spawnSync\)$/m, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /^failures=1 notes=0$/m, r.stdout);
+  assert.equal(r.status, 1, 'the self-signalled unproven child sets the exit code');
+});
+test('L-R11-1 / L-R12-1: a child stopped by the parent timeout (ETIMEDOUT) before it proves is exempt but records a proof-failure note', () => {
+  const inner = `import { spawnSync, execFileSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
+const pre = ${JSON.stringify(PRE_PROOF)}; const res = [];
+const t = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push(t.error && t.error.code);
+try { execFileSync(process.execPath, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', stdio: 'pipe', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } }); res.push('NO-THROW'); } catch (e) { res.push(e.code); }
+console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes ? B.proofNotes.length : null, code: process.exitCode ?? 0 }));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  assert.equal(r.error, undefined, String(r.error));
+  assert.deepEqual(JSON.parse(r.stdout), { res: ['ETIMEDOUT', 'ETIMEDOUT'], failures: 0, notes: 2, code: 0 }, r.stderr);
+  assert.equal((r.stderr.match(/^entropy-backstop: proof-failure note: node child did not prove the backstop is loaded \((spawnSync|execFileSync) .*\); exempt: stopped by the parent's own limit \(ETIMEDOUT\)$/gm) ?? []).length, 2, r.stderr);
+  assert.equal(r.status, 0, 'the exempted children do not fail the parent');
+});
+
+// L-R12-1 (CONTROL-RESULT-12 3ef65a3d; CoS 13:42): ENOBUFS is child-controlled. An unproven child that writeSyncs past the
+// DEFAULT 1 MiB maxBuffer (flood3), or past an explicit one (flood), is the fail-closed proof failure: the hook throws,
+// proofFailures gets it, the parent exits 1, and no note is recorded. 61d02ab exempted it (stdout back, a note, exit 0).
+test('L-R12-1: an unproven child that floods past maxBuffer (ENOBUFS, default and explicit) is the proof failure, not exempt', () => {
+  const inner = `import { spawnSync } from 'node:child_process'; import * as B from ${JSON.stringify(BS_URL)};
+const pre = ${JSON.stringify(PRE_PROOF)}; const res = [];
+for (const [mode, o] of [['flood3', {}], ['flood', { maxBuffer: 1024 }]]) {
+  try { const r = spawnSync(process.execPath, ['--require', pre, '-e', '0'], { ...o, env: { ...process.env, PRE_PROOF_MODE: mode } }); res.push('NO-THROW ' + (r.error && r.error.code)); }
+  catch (e) { res.push('THREW ' + e.message); }
+}
+console.log(JSON.stringify({ res, failures: B.proofFailures.length, notes: B.proofNotes.length }));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env: preloadEnv() });
+  assert.equal(r.error, undefined, String(r.error));
+  const msg = 'THREW entropy-backstop: node child did not prove the backstop is loaded (spawnSync)';
+  assert.deepEqual(JSON.parse(r.stdout), { res: [msg, msg], failures: 2, notes: 0 }, r.stderr);
+  assert.equal(r.status, 1, 'the flooding unproven child sets the exit code');
+});
+
+// R11 proof dirs (r11-postclean-1 e5d45df4; CoS 10:53 option 2): the parent backstop removes each sync node child's
+// ebs-proof dir in a finally path, whatever way the child ended. A nested preloaded parent, in its own dedicated TMPDIR,
+// runs a child SIGKILLed before it proves, a child SIGKILLed after it proves, a child killed by its limit and a normal
+// child, then SIGKILLs ITSELF (no 'exit' event: the at-exit fallback never runs). Nothing may be left in that TMPDIR.
+test('R11: SIGKILLed / timed-out / normal sync children leave no ebs-proof dir, even when the parent itself is SIGKILLed', () => {
+  const d = mkdtempSync(join(tmpdir(), 'r11-proofdir-'));
+  try {
+    const inner = `const { spawnSync } = require('node:child_process');
+const n = process.execPath, pre = ${JSON.stringify(PRE_PROOF)};
+let a = 'NO-THROW'; try { spawnSync(n, ['--require', pre, '-e', '0'], { env: { ...process.env, PRE_PROOF_MODE: 'kill' } }); } catch { a = 'THREW'; } // L-R11-1: not exempt
+const b = spawnSync(n, ['-e', 'process.kill(process.pid, "SIGKILL")']);
+const c = spawnSync(n, ['--require', pre, '-e', '0'], { timeout: 300, killSignal: 'SIGKILL', env: { ...process.env, PRE_PROOF_MODE: 'sleep', PRE_PROOF_MS: '5000' } });
+const e = spawnSync(n, ['-e', '0']);
+console.log(JSON.stringify([a, b.signal, c.signal, c.error && c.error.code, e.status]));
+process.kill(process.pid, 'SIGKILL');`;
+    const env = { ...process.env, TMPDIR: d };
+    if (!/entropy-backstop/.test(env.NODE_OPTIONS ?? '')) env.NODE_OPTIONS = `--import ${new URL('../tools/ci/entropy-backstop.mjs', import.meta.url).href} ${env.NODE_OPTIONS ?? ''}`.trim();
+    const r = spawnSync(process.execPath, ['-e', inner], { encoding: 'utf8', timeout: 900_000, killSignal: 'SIGKILL', env });
+    assert.equal(r.signal, 'SIGKILL', `${r.stdout}\n${r.stderr}`);
+    assert.equal(r.stdout.trim(), JSON.stringify(['THREW', 'SIGKILL', 'SIGKILL', 'ETIMEDOUT', 0]), r.stderr);
+    assert.deepEqual(readdirSync(d).filter((x) => x.startsWith('ebs-proof-')), [], 'no ebs-proof dir may be left in the dedicated TMPDIR');
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 // N-A18-1: a child that cannot spawn must fail with CHILD-FAILED, never as empty output. Plain node reports
 // ENOENT in r.error; under the entropy-backstop preload (npm test) the hooked spawnSync throws its own
 // fail-closed error first and marks the whole process red, so the failing spawn runs one level down, in
@@ -464,12 +566,14 @@ function m167Mutant(name, mutate, reason) {
   assert.match(src, reason);
   const mutated = mutate(src);
   assert.notEqual(mutated, src, `${name}: mutation did not apply`);
-  const file = join(ROOT, 'tools/ci', `_scratch-m167-${name}.mjs`);
+  const file = join(ciCopy(), `_scratch-m167-${name}.mjs`);
   try {
     writeFileSync(file, mutated);
     const r = runChecked(`M-167 ${name}`, [file, '--self-test'], { env: { ...process.env, [N19_OPT_OUT_ENV]: '1' } });
     assert.notEqual(r.status, 0, `${name} must fail self-test:\n${r.stdout}\n${r.stderr}`);
     assert.match(`${r.stdout}\n${r.stderr}`, reason);
+    // L-R9-1: the copy's claims-lint is real, so the MX-12 cases must hold in a mutant run; only the mutated rule may fail
+    assert.doesNotMatch(r.stdout, /^MX-12 (case|control):/m, `${name}: MX-12 failed in the copy (copy not faithful)`);
   } finally {
     try { rmSync(file, { force: true }); } catch {}
   }
@@ -491,6 +595,38 @@ test('M-A20-1: the real checker refuses the N-A19-1 opt-out and fails red', () =
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /^N-A19-1 opt-out REFUSED: RULE27_N19_SCRATCH_OPT_OUT is set, but this is the real tools\/ci\/import-allowlist\.mjs; the plain-node step cannot be skipped here \(M-A20-1\)$/m, r.stdout);
   assert.doesNotMatch(r.stdout, /rule27 self-test:/);
+});
+
+// L-R9-1 (CONTROL-RESULT-9 7ac58c41): control for the M-167 copy. The unmutated checker, written under the same scratch
+// name the mutants use, must pass its whole self-test (status 0, all extra cases incl. MX-12) in the copy.
+test('L-R9-1: the unmutated import-allowlist in the tools/ci copy passes --self-test with status 0', () => {
+  const file = join(ciCopy(), '_scratch-m167-control.mjs');
+  try {
+    writeFileSync(file, readFileSync(join(ROOT, 'tools/ci/import-allowlist.mjs'), 'utf8'));
+    const r = runChecked('M-167 control', [file, '--self-test'], { env: { ...process.env, [N19_OPT_OUT_ENV]: '1' } });
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`^rule27 self-test: \\d+ known-bad fixtures red, good fixture green, ${SELF_TEST_EXTRA_CASES.length} extra cases ok \\(`, 'm'), r.stdout);
+    assert.ok(SELF_TEST_EXTRA_CASES.includes('MX-12 p8-package key plant') && SELF_TEST_EXTRA_CASES.includes('MX-12 clean control'));
+  } finally {
+    try { rmSync(file, { force: true }); } catch {}
+  }
+});
+
+test('L-R9-1: claims-lint in the tools/ci copy is a real file and really lints (key plant red with a (key) hit, clean green)', () => {
+  const lint = join(ciCopy(), '..', 'claims-lint.mjs');
+  assert.ok(!lstatSync(lint).isSymbolicLink(), 'tools/claims-lint.mjs in the copy must be a real file');
+  assert.equal(readFileSync(lint, 'utf8'), readFileSync(join(ROOT, 'tools/claims-lint.mjs'), 'utf8'));
+  for (const n of readdirSync(join(ciCopy(), '..'))) assert.ok(!lstatSync(join(ciCopy(), '..', n)).isSymbolicLink(), `tools/${n} in the copy is a symlink`);
+  const sp1 = JSON.parse(readFileSync(join(ROOT, 'tools/claims-allowlist.json'), 'utf8')).entries.find((e) => e.id === 'S-P1').text;
+  withTmp((d) => {
+    const run = (name, obj) => { const f = join(d, name); writeFileSync(f, JSON.stringify(obj)); return runChecked(`claims-lint copy ${name}`, [lint, '--surface', 'p8-package', f], { timeoutMs: 60_000 }); };
+    const red = run('plant.json', { name: 'open-rng-engine', description: sp1, ['\u0063ertified-by']: 1 });
+    assert.equal(red.status, 1, `${red.stdout}\n${red.stderr}`);
+    assert.ok(red.stdout.split('\n').some((l) => l.includes('(key)')), red.stdout);
+    const clean = run('clean.json', { name: 'open-rng-engine', description: sp1 });
+    assert.equal(clean.status, 0, `${clean.stdout}\n${clean.stderr}`);
+    assert.notEqual(clean.stdout.trim(), '', 'claims-lint printed nothing (main guard skipped?)');
+  });
 });
 
 test('G-30 / M-167: disabling unparsed-tracked is killed by the self-test fixtures', () => {

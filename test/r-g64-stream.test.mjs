@@ -322,7 +322,8 @@ test('runStreamPlan checks readiness before anything else (NOT-READY: nothing sp
   const d = tmp('nr');
   try {
     const plan = P.buildPlan({ runId: 'nr', M: { 'shuffle/adjacency-mod4/n-52': 2 }, N: 1, counted: true });
-    await assert.rejects(L.runStreamPlan(plan, { runDir: join(d, 'run') }), /harness NOT-READY/);
+    process.env.OPEN_RNG_FORCE_NOT_READY = '1'; // the real tree is READY (round 14): reach the refusal through the refuse-only seam
+    try { await assert.rejects(L.runStreamPlan(plan, { runDir: join(d, 'run') }), /harness NOT-READY/); } finally { delete process.env.OPEN_RNG_FORCE_NOT_READY; }
     assert.equal(existsSync(join(d, 'run')), false);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
@@ -332,7 +333,7 @@ test('D22-4 + real helper: the evidence helper under the backstop counts, and it
   const plan = P.buildPlan({ runId: 'real', M: { [id]: 40 }, N: 2 });
   const stream = plan.streams[0];
   const dir = tmp('real');
-  const man = testManifest(mkdtempSync(join(tmpdir(), 'rg64-man-')));
+  const manDir = mkdtempSync(join(tmpdir(), 'rg64-man-')); const man = testManifest(manDir); // O-R10-3: removed in finally
   const spawnPart = (s, j, calls, token) => { const c = spawn(process.execPath, ['--disable-sigusr1', '--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), join(ROOT, 'verification/harness/evidence-helper.mjs'), '--run', 'real', '--stream', s.id, '--rep', s.rep, '--j', String(j), '--calls', String(calls)], { env: L.helperSpawnEnv(env(), { token, ...man }), stdio: ['ignore', 'ignore', 'inherit', 'pipe'] }); SPAWNED.set(c, token); return c; };
   try {
     const consumers = await L.wave1Consumers(stream);
@@ -343,7 +344,29 @@ test('D22-4 + real helper: the evidence helper under the backstop counts, and it
     assert.equal(st[id].outcomes, 40);
     const bad = await L.runStreamCore(plan, stream, { spawnPart, runDir: dir, consumers, expect: { src: { ...expect().src, list: expect().src.list.map(([f, s]) => [f, f === 'src/errors.ts' ? '1'.repeat(64) : s]) } }, maxAttempts: 1, grant: grantView() });
     assert.match(bad.attempts[0].void, /src\/errors\.ts as loaded differs .*D22-4/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(manDir, { recursive: true, force: true }); }
+});
+
+// R11 (CoS 11:08): a real evidence-helper part under the backstop is not voided by the proof-dir lifecycle: the launcher
+// keeps the part's proof dir at spawn, reads the proof after close, and releases it (gone before this process exits).
+test('R11 real helper: the kept proof is read after close (part counted, not voided) and its dir is released', async () => {
+  const id = 'shuffle/adjacency-mod4/n-52';
+  const plan = P.buildPlan({ runId: 'real11', M: { [id]: 40 }, N: 2 });
+  const stream = plan.streams[0];
+  const dir = tmp('real11');
+  const manDir = mkdtempSync(join(tmpdir(), 'rg64-man-')); const man = testManifest(manDir);
+  const kids = [];
+  const spawnPart = (s, j, calls, token) => { const c = spawn(process.execPath, ['--disable-sigusr1', '--import', join(ROOT, 'tools/ci/entropy-backstop.mjs'), join(ROOT, 'verification/harness/evidence-helper.mjs'), '--run', 'real11', '--stream', s.id, '--rep', s.rep, '--j', String(j), '--calls', String(calls)], { env: L.helperSpawnEnv(env(), { token, ...man }), stdio: ['ignore', 'ignore', 'inherit', 'pipe'] }); SPAWNED.set(c, token); kids.push(c); return c; };
+  try {
+    const res = await L.runStreamCore(plan, stream, { spawnPart, runDir: dir, consumers: await L.wave1Consumers(stream), expect: expect(), grant: grantView(), manifestSha256: man.manifestSha256 });
+    assert.equal(res.counted, true, JSON.stringify(res.attempts));
+    assert.equal(kids.length, 2);
+    // the proof-dir checks need the preload (the j-calib copy runs this file bare: there the part counting above is the check)
+    if (!PRELOADED_PARENT) return;
+    const paths = kids.map((c) => MARKED().childProofPath(c));
+    assert.equal(paths.length, 2); assert.ok(paths.every((q) => typeof q === 'string' && new RegExp(`/ebs-proof-${process.pid}-\\d+-[A-Za-z0-9]{6}/${process.pid}-\\d+$`).test(q)), JSON.stringify(paths));
+    assert.deepEqual(paths.filter((q) => existsSync(join(q, '..'))), [], 'each part proof dir released after the launcher read it');
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(manDir, { recursive: true, force: true }); }
 });
 
 test('CTO int-v8 r2 (1): allowlist A4/A5 are typed checks, not wildcards', async () => {
@@ -719,17 +742,23 @@ test('L-SEC-2 (int-v8): with a header-bound manifest, a helper proof without sig
 });
 test('A25-1: the proof is written by the preload itself: child pid, preload sha256 and the spawn token (probe)', () => {
   const tok = 'grant-9@probe#00ff';
+  // R11 (CoS 11:13 item 2): read while the child is ALIVE (it prints 'up' after its preload wrote the proof, then waits
+  // on stdin); the parent removes the dir at the child's exit, so after 'close' the dir must be gone.
   const got = preloadedProbe([
     "import { spawn } from 'node:child_process';",
+    "import { existsSync } from 'node:fs';",
+    "import { dirname } from 'node:path';",
     "const ev = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')].evidence;",
-    `const c = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', env: { ...process.env, ENTROPY_BACKSTOP_GRANT: '${tok}' } });`,
+    `const c = spawn(process.execPath, ['-e', "process.stdout.write('up'); process.stdin.resume()"], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ENTROPY_BACKSTOP_GRANT: '${tok}' } });`,
     "const t0 = Date.now();",
-    "c.on('close', () => { const p = ev.childProof(c); process.stdout.write(JSON.stringify({ p, pid: c.pid, fresh: p && p.mtime_ms >= t0 - 20, pp: ev.childProofPath(c), other: [ev.childProof({}), ev.childProof(null), ev.token({ grant: 1 }), ev.spawnToken({ grant: 1 }), ev.childProofPath({}), ev.childProofPath(null)] })); });",
+    "c.stdout.once('data', () => { const p = ev.childProof(c); const rec = { p, pid: c.pid, fresh: p && p.mtime_ms >= t0 - 20, pp: ev.childProofPath(c), other: [ev.childProof({}), ev.childProof(null), ev.token({ grant: 1 }), ev.spawnToken({ grant: 1 }), ev.childProofPath({}), ev.childProofPath(null)] };",
+    "  c.once('close', () => { rec.gone = typeof rec.pp === 'string' && !existsSync(dirname(rec.pp)); process.stdout.write(JSON.stringify(rec)); }); c.stdin.end(); });",
   ].join('\n'));
   assert.equal(got.p.pid, got.pid); assert.equal(got.p.preload_sha256, BS_SHA); assert.equal(got.p.token, tok); assert.equal(got.fresh, true);
   assert.equal(got.p.sigusr1_disabled, false); // a child started without --disable-sigusr1 says so in its proof (int-v8)
   assert.deepEqual(got.other, [null, null, null, null, null, null]);
   assert.match(String(got.pp), /\/ebs-proof-[^/]+\/\d+-\d+$/, 'N-PV-1: childProofPath is the hook proof path of this child');
+  assert.equal(got.gone, true, 'R11: the proof dir is removed by the parent after the child exits');
 });
 test('A25-1: a helper is spawned only as exactly --disable-sigusr1 --import <bound backstop> <helper> <args>, without NODE_OPTIONS', () => {
   const plan = P.buildPlan({ runId: 'a', M: { [A25_1_ID]: 2 }, N: 1 });

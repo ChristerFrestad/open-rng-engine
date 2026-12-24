@@ -86,6 +86,9 @@ export async function launcherShape(tree, baseEnv = process.env, audit = null) {
   const { helperSpawnArgs, helperSpawnEnv } = await import(pathToFileURL(join(root, 'verification/harness/stream-launcher.mjs')).href);
   const { FRAME, FrameReader } = await import(pathToFileURL(join(root, 'verification/harness/stream-frames.mjs')).href);
   const d = mkdtempSync(join(tmpdir(), 'a25-shape-'));
+  const ev0 = globalThis[Symbol.for('open-rng-engine/entropy-backstop/v1')]?.evidence ?? null;
+  const PROOF_DIRS = ev0 && typeof ev0.keepChildProof === 'function' ? ev0 : null;
+  let kept = null;
   try {
     const rel = ['src', 'verification', 'tools/ci'].flatMap((x) => walk(join(root, x))).map((f) => f.slice(root.length + 1));
     const { bytes, sha256 } = buildManifest(root, rel);
@@ -104,6 +107,7 @@ export async function launcherShape(tree, baseEnv = process.env, audit = null) {
     // manifest_sha256[, sigusr1_disabled]); childProof's added mtime_ms is not output and is dropped.
     const r = await new Promise((ok, no) => {
       const c = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe', 'pipe'] });
+      kept = c; PROOF_DIRS?.keepChildProof(c); // R11 (CoS 11:08): read after close (proofViewsEqual); released in finally
       const fd3 = [], err = [];
       c.stdio[3].on('data', (b) => fd3.push(b)); c.stderr.on('data', (b) => err.push(b));
       const t = setTimeout(() => c.kill('SIGKILL'), 60000);
@@ -149,7 +153,10 @@ export async function launcherShape(tree, baseEnv = process.env, audit = null) {
     const shape = { fixture: F, exit: r.status, frame_order: frames.map((f) => String.fromCharCode(f.type)).join(''),
       H: JSON.stringify(h), D: D.map((f) => f.payload.length), T: JSON.stringify(t), proof: JSON.stringify(pr) };
     return JSON.stringify(shape, null, 1) + '\n';
-  } finally { rmSync(d, { recursive: true, force: true }); }
+  } finally {
+    // R11 (CoS 11:08): the kept proof dir is released after the proof check on every path (pass, REJECT, A8-UB HOLD, throw)
+    try { if (kept !== null) PROOF_DIRS?.releaseChildProof(kept); } finally { rmSync(d, { recursive: true, force: true }); }
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

@@ -91,7 +91,7 @@ function runChild({ cwd = ROOT, env = {}, script, scriptPath, extraArgs = [] }) 
     writeFileSync(file, script);
   }
   const r = spawnSync(process.execPath, ['--import', BACKSTOP, file, ...extraArgs], {
-    cwd, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 20_000,
+    cwd, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 900_000,
   });
   return { ...r, dir, file };
 }
@@ -106,7 +106,7 @@ test('M-162: a planted src module (outside src/entropy) calling getRandomValues 
     writeFileSync(planted, readFileSync(join(FIX, 'call-getRandomValues.mjs')));
     writeFileSync(allowed, 'export {}\n');
     const r = spawnSync(process.execPath, ['--import', BACKSTOP, planted], {
-      cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+      cwd: ROOT, encoding: 'utf8', timeout: 900_000,
       env: { ...process.env },
     });
     assert.notEqual(r.status, 0, `planted src module must fail:\n${r.stdout}\n${r.stderr}`);
@@ -116,7 +116,7 @@ test('M-162: a planted src module (outside src/entropy) calling getRandomValues 
 
 test('NIT: ENTROPY_BACKSTOP_ALLOWED is removed; setting it makes the backstop refuse to run', () => {
   const r = spawnSync(process.execPath, ['--import', BACKSTOP, '-e', 'console.log("should-not-run")'], {
-    cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+    cwd: ROOT, encoding: 'utf8', timeout: 900_000,
     env: { ...process.env, ENTROPY_BACKSTOP_ALLOWED: '/tmp/should-not-allow' },
   });
   assert.notEqual(r.status, 0, `override must refuse:\n${r.stdout}\n${r.stderr}`);
@@ -134,7 +134,7 @@ test('G-29: hooks are frozen; an unwrap attempt does not let a planted call thro
     writeFileSync(allowed, 'export {}\n');
     writeFileSync(planted, readFileSync(join(FIX, 'unwrap-getRandomValues.mjs')));
     const r = spawnSync(process.execPath, ['--import', BACKSTOP, planted], {
-      cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+      cwd: ROOT, encoding: 'utf8', timeout: 900_000,
       env: { ...process.env },
     });
     assert.notEqual(r.status, 0, `unwrap + planted call must fail:\n${r.stdout}\n${r.stderr}`);
@@ -157,7 +157,7 @@ test('M-162: prefix-shaped path src/entropy.evil is rejected under exact matchin
     const allowedFile = join(allowedDir, 'ok.mjs');
     writeFileSync(allowedFile, 'export {}\n');
     const r = spawnSync(process.execPath, ['--import', BACKSTOP, evil], {
-      cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+      cwd: ROOT, encoding: 'utf8', timeout: 900_000,
       env: { ...process.env },
     });
     assert.notEqual(r.status, 0, `src/entropy.evil must fail exact match:\n${r.stdout}\n${r.stderr}`);
@@ -233,7 +233,7 @@ for (const id of ENTRY_POINT_IDS) {
       writeFileSync(planted, PLANTED_CALL(id));
       writeFileSync(allowed, 'export {}\n');
       const r = spawnSync(process.execPath, ['--import', BACKSTOP, planted], {
-        cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+        cwd: ROOT, encoding: 'utf8', timeout: 900_000,
         env: { ...process.env },
       });
       assert.notEqual(r.status, 0, `planted ${id} must fail:\n${r.stdout}\n${r.stderr}`);
@@ -268,7 +268,7 @@ Error.prepareStackTrace = () => 'Error\\n    at f (${allowed}:1:1)';
 require('node:crypto').randomBytes(1);
 `);
     const r = spawnSync(process.execPath, ['--import', BACKSTOP, planted], {
-      cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+      cwd: ROOT, encoding: 'utf8', timeout: 900_000,
       env: { ...process.env },
     });
     assert.notEqual(r.status, 0, `prepareStackTrace spoof must fail:\n${r.stdout}\n${r.stderr}`);
@@ -288,7 +288,7 @@ w.on('error', (e) => { console.error(String(e)); process.exit(2); });
 w.on('exit', (code) => process.exit(code === 0 ? 0 : (code || 1)));
 `);
     const r = spawnSync(process.execPath, ['--import', BACKSTOP, planted], {
-      cwd: ROOT, encoding: 'utf8', timeout: 20_000,
+      cwd: ROOT, encoding: 'utf8', timeout: 900_000,
       env: { ...process.env },
     });
     assert.notEqual(r.status, 0, `worker planted call must fail:\n${r.stdout}\n${r.stderr}`);

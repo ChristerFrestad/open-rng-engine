@@ -14,9 +14,17 @@ export function harnessReadiness(root = ROOT) {
   return { ready: df.ready, df };
 }
 
-// Every evidence-run start must call this first. It throws while anything is open.
+// Test seam, FAIL-CLOSED ONLY (round 14, df fill 16:27 ruling: the real tree is READY once all 76 df are fixed, so the
+// refusal paths can no longer be reached on the real tree). OPEN_RNG_FORCE_NOT_READY=1 makes assertEvidenceRunReady throw
+// exactly as for an open df; it can only REFUSE, never open anything: no value of it makes a NOT-READY tree READY.
+export const FORCE_NOT_READY_ENV = 'OPEN_RNG_FORCE_NOT_READY';
+
+// Every evidence-run start must call this first. It throws while anything is open (or the refuse-only seam is set).
 export function assertEvidenceRunReady(root = ROOT) {
   const r = harnessReadiness(root);
+  if (process.env[FORCE_NOT_READY_ENV] === '1') {
+    throw new Error(`harness NOT-READY: forced by ${FORCE_NOT_READY_ENV}=1 (refuse-only test seam; rule 8 df open ${r.df.open.length} of ${r.df.dfNull})`);
+  }
   if (!r.ready) {
     throw new Error(`harness NOT-READY: rule 8 df open for ${r.df.open.length} of ${r.df.dfNull} df-null entries (${r.df.open.slice(0, 3).join(', ')}${r.df.open.length > 3 ? ', ...' : ''})`);
   }
@@ -85,8 +93,12 @@ export function scriptFileFinding(rel, head) {
 export function scriptFileFindings(root = ROOT, files, read = (rel) => readFileSync(join(root, rel)).subarray(0, 128).toString('latin1')) {
   const f = [];
   for (const rel of files ?? walk(root)) {
+    // L-R8-3 (CoS 05:52): the extension decides first (no read needed), so an unreadable .sh is still red; a read
+    // error other than ENOENT (a file that vanished mid-walk) is itself a finding, never a silent skip.
+    const byExt = scriptFileFinding(rel, '');
+    if (byExt) { f.push(byExt); continue; }
     let head = '';
-    try { head = read(rel); } catch { continue; }
+    try { head = read(rel); } catch (e) { if (e?.code === 'ENOENT') continue; f.push(`G-45: ${rel} unreadable (${e?.code ?? String(e?.message ?? e)})`); continue; }
     const why = scriptFileFinding(rel, head);
     if (why) f.push(why);
   }
