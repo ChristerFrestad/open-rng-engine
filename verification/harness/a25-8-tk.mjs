@@ -259,7 +259,17 @@ export function nminFailingRows(report) {
   return out;
 }
 export function extraFillCanRepair(report) {
-  return nminFailingRows(report).some((row) => !GRID_ONLY_NMIN.some((g) => row.endsWith(`:${g}`)));
+  for (const rows of Object.values(report?.entries ?? {})) {
+    for (const [m, x] of Object.entries(rows ?? {})) {
+      if (!x || x.status === 'PASS' || x.status === 'N/A') continue;
+      if (GRID_ONLY_NMIN.includes(m)) continue;
+      if (x.unreachable) continue;
+      // Review exclusions on wal_bytes / rss cannot be undone by extra fill (max excluded is 0).
+      if ((m === 'wal_bytes' || m === 'rss') && (x.n_excluded ?? 0) > 0) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 // k_ref over the COUNT executions (J4 l.101): every not-counted event, i.e. every FINDING line. INJ executions are

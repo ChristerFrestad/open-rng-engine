@@ -279,6 +279,20 @@ test('stop rule: H met and only grid-only overhead fails -> HOLD at once with ex
   const ok = await run({ runExecution: fakeExec(3.2) });
   assert.equal(ok.status, 'COUNT-DONE', ok.why); assert.equal(ok.extra_rounds, 0); assert.ok(ok.H >= TK.H_REF_TARGET);
 });
+test('extraFillCanRepair: wal_bytes/rss with n_excluded > 0, unreachable rows, and overhead are not fill-repairable; fsync shortfall still is', () => {
+  const hold = (extra = {}) => ({ status: 'HOLD', n_excluded: 0, ...extra });
+  const pass = { status: 'PASS', n_excluded: 0 };
+  const na = { status: 'N/A' };
+  const base = () => ({ fsync: pass, overhead: pass, wal_bytes: pass, rss: pass });
+  assert.equal(TK.extraFillCanRepair({ entries: { 'shuffle-52/1': { ...base(), fsync: hold() } } }), true);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'shuffle-52/1': { ...base(), wal_bytes: hold() } } }), true);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'shuffle-52/1': { ...base(), rss: hold() } } }), true);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'shuffle-52/1': { ...base(), overhead: hold() } } }), false);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'shuffle-52/1': { ...base(), wal_bytes: hold({ n_excluded: 2 }) } } }), false);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'shuffle-52/1': { ...base(), rss: hold({ n_excluded: 1 }) } } }), false);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'sample/1': { ...base(), wal_bytes: hold({ unreachable: true }) }, 'shuffle-52/1': { ...base(), overhead: hold() } } }), false);
+  assert.equal(TK.extraFillCanRepair({ entries: { 'randomInt/1': { ...base(), wal_bytes: na } } }), false);
+});
 test('stop rule: H met and a fill-repairable row (fsync) fails -> extra fill is still appended', async () => {
   const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: fakeExecNoFsync(3.2), maxExtraRounds: 1 });
   assert.equal(r.status, 'HOLD');
