@@ -254,16 +254,16 @@ export async function runCampaign({ runDir, mirrorDir, countRunDir, kTests, resu
   const nRandom = fullRandom ? RANDOM_KILL_FULL : randomKills;
   const random = [];
   const sched = randomKillSchedule({ count: tiny ? Math.min(1, nRandom) : nRandom, seedHex });
-  for (const slot of sched) {
-    const rpDir = join(runDir, 'rand', String(slot.i).padStart(4, '0'));
+  for (const item of sched) {
+    const rpDir = join(runDir, 'rand', String(item.i).padStart(4, '0'));
     let landed = null;
-    for (const delay of [slot.delay_ms, Math.max(20, Math.floor(slot.delay_ms / 2)), 30, 80, 150]) {
+    for (const delay of [item.delay_ms, Math.max(20, Math.floor(item.delay_ms / 2)), 30, 80, 150]) {
       const attemptDir = `${rpDir}-d${delay}`;
       const r = await replayOnce({ runDir: attemptDir, planShape, killAfterMs: delay, refSt, plan });
       if (r.ok && !r.hold && r.byte_identical && r.consumed_discards === 0) { landed = { ...r, delay_ms: delay }; break; }
     }
-    if (!landed) throw new Error(`INJ run: random kill ${slot.i} did not resume byte-identically`);
-    random.push({ i: slot.i, delay_ms: landed.delay_ms, byte_identical: landed.byte_identical, consumed_discards: landed.consumed_discards, mac_chain: landed.mac_chain, receipt_verified: landed.receipt_verified });
+    if (!landed) throw new Error(`INJ run: random kill ${item.i} did not resume byte-identically`);
+    random.push({ i: item.i, delay_ms: landed.delay_ms, byte_identical: landed.byte_identical, consumed_discards: landed.consumed_discards, mac_chain: landed.mac_chain, receipt_verified: landed.receipt_verified });
   }
 
   const fixtures = [];
