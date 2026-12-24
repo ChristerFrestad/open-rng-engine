@@ -43,12 +43,12 @@ export function runStartGate({ countRoot, injRoot = null, headSha = null } = {})
   const inj = injRoot && existsSync(injRoot) ? loadClass(injRoot, true) : [];
   const built = buildReferenceList({ count, inj });
   if (built.status !== 'ok') return { status: built.status, why: built.why, finding: true, reference_list: built.reference_list };
-  const kr = kRefH({ count, inj });
-  const gate = startGate({ k_ref: kr.k_ref, H_ref: kr.H_ref });
+  const counted = kRefH({ count, inj });
+  const gate = startGate({ k_ref: counted.k_ref, H_ref: counted.H_ref });
   const countMac = count.every((x) => x.mac_chain === 'verified' || x.mac_chain === 'receipt') ? (count.every((x) => x.mac_chain === 'verified') ? 'verified' : 'receipt') : 'UKJENT';
   return {
     status: 'ok',
-    k_ref: kr.k_ref, H_ref: kr.H_ref, gate,
+    k_ref: counted.k_ref, H_ref: counted.H_ref, gate,
     reference_list: built.reference_list,
     disclosure: { count_mac_chain: countMac, inj_mac_chain: inj.length ? (inj.every((x) => x.mac_chain === 'receipt' || x.mac_chain === 'verified') ? 'receipt-or-verified' : 'UKJENT') : null },
     head_sha: headSha ?? gitHead(),
