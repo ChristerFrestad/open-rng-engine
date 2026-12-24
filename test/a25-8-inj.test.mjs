@@ -334,21 +334,28 @@ test('Rev 2 hook points fire at their supervisor boundaries and kill+resume is b
   const r = await D.runCampaign({ runDir, mirrorDir, kTests: E.K, subset: 'tiny', randomKills: 1, fresh: true });
   assert.equal(r.pass, true, JSON.stringify(r));
   assert.equal(r.replays.length, 4);
-  assert.ok(r.replays.filter((x) => !x.hold).every((x) => x.byte_identical && x.consumed_discards === 0));
-  assert.ok(r.replays.filter((x) => x.kill.point === 'mid-checkpoint-write' || x.kill.point === 'between-ckpt-and-journal').every((x) => x.hold === true));
+  assert.ok(r.replays.filter((x) => x.classification === 'byte_identical_resume').every((x) => x.byte_identical && x.consumed_discards === 0 && x.mac_chain === 'verified'));
+  assert.ok(r.replays.filter((x) => x.kill.point === 'mid-checkpoint-write' || x.kill.point === 'between-ckpt-and-journal').every((x) => x.classification === 'b6_fail_closed_hold' && x.hold === true && x.consumed_discards === 0 && x.mac_chain === 'verified'));
+  assert.equal(r.subset, 'tiny');
   assert.equal(r.random.length, 1);
   assert.equal(r.random[0].consumed_discards, 0);
   assert.equal(r.fixtures[0].case, 'J2-a-helper');
   assert.equal(r.fixtures[0].oracle_match, true);
   assert.ok(existsSync(join(runDir, 'inj-run-report.json')));
+  const report = JSON.parse(readFileSync(join(runDir, 'inj-run-report.json'), 'utf8'));
+  assert.equal(report.subset, 'tiny');
+  assert.ok(report.b6_fail_closed_hold.points.includes('mid-checkpoint-write'));
+  assert.ok(existsSync(join(mirrorDir, 'ref')));
+  assert.ok(readdirSync(join(mirrorDir, 'ref')).length > 0, 'isolated mirror root received reference files');
+  assert.equal(existsSync(join(runDir, 'ref', 'mirror')), false, 'mirror files are not written under runDir/.../mirror');
 });
 
 test('INJ --mode run refuses a non-empty run root without --resume or --fresh; random schedule is seeded', async () => {
   const D = await import('../verification/ops/a25-8-inj-run.mjs');
   const d = mkdtempSync(join(SCR, 'cl-'));
   const runDir = join(d, 'inj'); mkdirSync(runDir); writeFileSync(join(runDir, 'keep.txt'), 'evidence');
-  assert.throws(() => D.assertRunRootWritable(runDir, {}), /non-empty|--resume|--fresh/);
-  assert.equal(D.assertRunRootWritable(runDir, { resume: true }), 'resume');
+  assert.throws(() => D.assertRunRootWritable(runDir, {}), /non-empty|--fresh/);
+  assert.throws(() => D.assertRunRootWritable(runDir, { resume: true }), /resume is not implemented/);
   assert.equal(D.assertRunRootWritable(join(d, 'empty'), { fresh: true }), 'fresh');
   const a = D.randomKillSchedule({ count: 3, seedHex: 'seed-a' });
   const b = D.randomKillSchedule({ count: 3, seedHex: 'seed-a' });
@@ -359,4 +366,26 @@ test('INJ --mode run refuses a non-empty run root without --resume or --fresh; r
   assert.notEqual(cli.status, 0);
   assert.match(cli.stderr, /non-empty|--resume|--fresh/);
   assert.equal(readFileSync(join(runDir, 'keep.txt'), 'utf8'), 'evidence');
+});
+
+test('random-kill retry does not mask a landed failure; delays are unique; --resume and full subset fail closed', async () => {
+  const D = await import('../verification/ops/a25-8-inj-run.mjs');
+  assert.deepEqual(D.uniqueDelays([30, 30, 80, 30]), [30, 80]);
+  assert.equal(D.classifyRandomKillAttempt({ landed: false, signal: null }).action, 'retry');
+  assert.equal(D.classifyRandomKillAttempt({ landed: true, ok: false, byte_identical: false, consumed_discards: 0, mac_chain: 'verified' }).action, 'abort');
+  assert.equal(D.classifyRandomKillAttempt({ landed: true, ok: true, hold: true, why: 'sticky-hold', consumed_discards: 0, mac_chain: 'verified' }).action, 'abort');
+  assert.equal(D.classifyRandomKillAttempt({ landed: true, ok: true, hold: true, why: 'fully-journaled-segment-without-T', consumed_discards: 0, mac_chain: 'verified' }).action, 'b6');
+  assert.equal(D.classifyRandomKillAttempt({ landed: true, ok: true, hold: false, byte_identical: true, consumed_discards: 0, mac_chain: 'verified' }).action, 'accept');
+  const landedFailThenPass = [
+    { landed: true, ok: false, byte_identical: false, consumed_discards: 1, mac_chain: 'verified' },
+    { landed: true, ok: true, hold: false, byte_identical: true, consumed_discards: 0, mac_chain: 'verified' },
+  ];
+  const first = D.classifyRandomKillAttempt(landedFailThenPass[0]);
+  assert.equal(first.action, 'abort', 'a failing landed attempt is not retried away by a later passing delay');
+  const d = mkdtempSync(join(SCR, 'fc-'));
+  await assert.rejects(() => D.runCampaign({ runDir: join(d, 'r'), mirrorDir: join(d, 'm'), kTests: E.K, subset: 'tiny', resume: true }), /resume is not implemented/);
+  await assert.rejects(() => D.runCampaign({ runDir: join(d, 'r2'), mirrorDir: join(d, 'm2'), kTests: E.K, subset: 'full' }), /full runner is not yet wired/);
+  const doc = readFileSync(join(E.ROOT, 'verification/a25-8-inj-oracle.md'), 'utf8');
+  assert.match(doc, /B-6 fail-closed HOLD/);
+  assert.match(doc, /finding, hold \| 0 \| `integrity: exception J2-a injected/);
 });

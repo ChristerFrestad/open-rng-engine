@@ -7,7 +7,7 @@ R-FI 3: `injectedCause(o, exec)` is true only for a FINDING whose `cause` matche
 | Case | Terminal | Events | Exit | Injected cause (R-FI 3) |
 |---|---|---|---|---|
 | J2-a-helper | hold | finding, hold | 0 | `same-boot-death-without-operator-stop` with helper_exit_code 3 |
-| J2-a-parent | hold | finding, hold, sup-exit | 0 | `integrity: exception J2-a injected value-triggered abort in staging` |
+| J2-a-parent | hold | finding, hold | 0 | `integrity: exception J2-a injected value-triggered abort in staging` |
 | J2-b-helper | hold | finding, hold | 0 | `same-boot-death-without-operator-stop` with helper_signal SIGABRT |
 | J2-b-parent | hold | finding, hold | 0 | `integrity: memory gate: heap-gate-tripped` |
 | J2-c | hold | finding, hold | 0 | `integrity: memory gate: rss-gate-tripped` |
@@ -27,6 +27,10 @@ R-FI 3: `injectedCause(o, exec)` is true only for a FINDING whose `cause` matche
 | T-ENOSPC-mirror | hold | finding, hold | 0 | `integrity: io fdatasync ENOSPC` on mirror WAL |
 | T-RSS | complete | session-end | 0 | none (no injected fault) |
 
-Replay executions of the frozen T-K INJ list (24 = 3 classes × 8 kill offsets) are not fixture rows. Rev 2 adds four further offsets (`mid-consumer#1`, `mid-checkpoint-write#1`, `between-ckpt-and-journal#1`, `between-wal-delete-and-unlink#1`) in `INJ_REV2_KILL_OFFSETS`. After kill at the planned offset and an admissible resume, the composed parts must be byte-identical to the same-environment uninterrupted reference.
+Replay executions of the frozen T-K INJ list (24 = 3 classes × 8 kill offsets) are not fixture rows. Rev 2 adds four further offsets (`mid-consumer#1`, `mid-checkpoint-write#1`, `between-ckpt-and-journal#1`, `between-wal-delete-and-unlink#1`) in `INJ_REV2_KILL_OFFSETS`.
 
-`during fdatasync` has no deterministic JS hook; that window is covered by the random-point `kill -9` pass plus the `fsync-error` fixture.
+After kill at `mid-consumer#1` or `between-wal-delete-and-unlink#1` and an admissible resume, the composed parts must be byte-identical to the same-environment uninterrupted reference, with `consumed_discards === 0` and `mac_chain === 'verified'`.
+
+`mid-checkpoint-write#1` and `between-ckpt-and-journal#1` are **B-6 fail-closed HOLD** points, not byte-identical resume points. A kill in that commit window (fully journaled segment, no MACed commit record) HOLDs with FINDING `fully-journaled-segment-without-T`. B-6 is not relaxed. Those rows still require `consumed_discards === 0` and `mac_chain === 'verified'`.
+
+`during fdatasync` has no deterministic JS hook; that window is covered by the random-point `kill -9` pass plus the `fsync-error` fixture. A landed random kill that hits the B-6 commit window is recorded as a B-6 fail-closed HOLD, not retried away.

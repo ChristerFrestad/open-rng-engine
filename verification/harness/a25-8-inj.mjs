@@ -23,7 +23,7 @@ const SAME_BOOT = /^same-boot-death-without-operator-stop$/;
 // same-boot cause string, and the manner is recorded beside it (L-R3-4).
 export const INJ_ORACLE = Object.freeze({
   'J2-a-helper': Object.freeze({ terminal: 'hold', events: Object.freeze(['finding', 'hold']), exit_code: 0, injected_cause: SAME_BOOT, helper_exit_code: 3, helper_signal: null }),
-  'J2-a-parent': Object.freeze({ terminal: 'hold', events: Object.freeze(['finding', 'hold', 'sup-exit']), exit_code: 0, injected_cause: /^integrity: exception J2-a injected value-triggered abort in staging$/ }),
+  'J2-a-parent': Object.freeze({ terminal: 'hold', events: Object.freeze(['finding', 'hold']), exit_code: 0, injected_cause: /^integrity: exception J2-a injected value-triggered abort in staging$/ }),
   'J2-b-helper': Object.freeze({ terminal: 'hold', events: Object.freeze(['finding', 'hold']), exit_code: 0, injected_cause: SAME_BOOT, helper_signal: 'SIGABRT' }),
   'J2-b-parent': Object.freeze({ terminal: 'hold', events: Object.freeze(['finding', 'hold']), exit_code: 0, injected_cause: /^integrity: memory gate: heap-gate-tripped$/ }),
   'J2-c': Object.freeze({ terminal: 'hold', events: Object.freeze(['finding', 'hold']), exit_code: 0, injected_cause: /^integrity: memory gate: rss-gate-tripped$/ }),
