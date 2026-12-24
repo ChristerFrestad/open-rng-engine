@@ -15,6 +15,7 @@ import { STOP_REASONS } from '../harness/a25-8-stop-decision.mjs';
 import { eventsView } from './a25-8-resume-watchdog.mjs';
 import { closeOutState, keyFileState, tmpName, cleanStaleTmp, recordKeylessHold } from './a25-8-closeout.mjs';
 import { EventsError } from '../harness/a25-8-events.mjs';
+import { writeMacVerifyReceipt } from './a25-8-events-read.mjs';
 import { acquireRunLock, layout } from '../harness/a25-8-supervisor.mjs';
 import { processWitness } from './a25-8-witness.mjs';
 // E-R18-3 (4): one VM-pause witness thread per process (unref'd), started before the first session so it sees its pauses.
@@ -143,6 +144,9 @@ export async function startOrResume(o, deps = null) {
       const finalize = {
         compose: async () => {
           const st = await d.readFinalState({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, binding: b.binding, fsync: b.seams.fsync, consumersFor: b.consumersFor, kTests: b.kTests });
+          // Pre-destroy MAC verification receipt: written and fsynced while the key is still intact, so the
+          // MAC chain stays auditable after per-run keys are destroyed. Fail-closed on any MAC/format break.
+          writeMacVerifyReceipt({ runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, plan, replace: true });
           const comp = Buffer.from(JSON.stringify({ run_id: plan.run_id, plan_digest: plan.plan_digest, parts: Object.fromEntries(Object.entries(st).map(([k, v]) => [k, { k: v.k, d: v.d ?? null }])) }));
           writeCompositionOnce(compPath, comp);
           return { composition_sha256: createHash('sha256').update(comp).digest('hex') };
@@ -160,15 +164,21 @@ export async function startOrResume(o, deps = null) {
         return { status: 'hold', why, detail: e.why, keyless: true };
       };
       let r;
-      try { r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize, onCtx: (c) => { ctxRef = c; } }); }
-      catch (e) { return named(e); }
+      try {
+        r = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize, onCtx: (c) => { ctxRef = c; } });
+        if (r.status === 'finalized') {
+          // Close-out lines are appended after the compose-time receipt; refresh it while the key is still in memory.
+          writeMacVerifyReceipt({ runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, plan, replace: true });
+          return { status: 'complete', session: r.session, finalized: true, key_destroyed: true, composition_sha256: r.composition_sha256 };
+        }
+        if (r.status === 'complete') {
+          const f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize, onCtx: (c) => { ctxRef = c; } });
+          if (f.status === 'finalized') writeMacVerifyReceipt({ runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, plan, replace: true });
+          return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null, ...(f.status === 'finalized' ? {} : { why: f.why ?? null }) };
+        }
+        return { status: r.status, why: r.status === 'stopped' ? (r.why ?? 'operator-stop') : (r.why ?? null), session: r.session ?? null };
+      } catch (e) { return named(e); }
       finally { process.removeListener('SIGTERM', onTerm); }
-      if (r.status === 'finalized') return { status: 'complete', session: r.session, finalized: true, key_destroyed: true, composition_sha256: r.composition_sha256 };
-      if (r.status === 'complete') {
-        let f; try { f = await d.runSession({ plan, runDir: o.runDir, mirrorDir: cfg.mirror_dir, key, grant: d.grantView(g), ...b, finalize }); } catch (e) { return named(e); }
-        return { status: r.status, session: r.session, finalized: f.status === 'finalized', key_destroyed: f.status === 'finalized', composition_sha256: f.composition_sha256 ?? null, ...(f.status === 'finalized' ? {} : { why: f.why ?? null }) };
-      }
-      return { status: r.status, why: r.status === 'stopped' ? (r.why ?? 'operator-stop') : (r.why ?? null), session: r.session ?? null };
     } finally { key.fill(0); }
   });
 }
