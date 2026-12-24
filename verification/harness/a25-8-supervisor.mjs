@@ -28,7 +28,7 @@ import { outcomeShapeError, proofDirs } from './collector.mjs';
 import { expectedWalks } from './run-plan.mjs';
 
 export const SEAM_FNS = Object.freeze(['readBootId', 'readBtime', 'monoNs', 'wallMs', 'fsync', 'spawnPart', 'oomKillDelta', 'oomKillCount', 'rss', 'heap']);
-export const HOOK_POINTS = Object.freeze(['batch-start', 'before-fill', 'before-fsync', 'after-fsync', 'hb', 'seg-final', 'stop']);
+export const HOOK_POINTS = Object.freeze(['batch-start', 'before-fill', 'before-fsync', 'after-fsync', 'hb', 'seg-final', 'stop', 'mid-consumer', 'mid-checkpoint-write', 'between-ckpt-and-journal', 'between-wal-delete-and-unlink']);
 // TKL-5 (CoS 00:22): the finalize steps, in order; cx.finalize.step(point) is called after each (a test kill point).
 export const FINALIZE_STEPS = Object.freeze(['composed', 'intent', 'zeroed', 'unlinked', 'signed']);
 // e5.4 constants (pinned, in plan_digest) and the r5 G3 hb interval (M-A8-66: 600 s is a mutant).
@@ -479,6 +479,7 @@ function newPart(ctx, q) {
   };
   if (consumers.seq.length) { p.payloadPath = join(ctx.L.payload, `${s.id}.p${j}.payload`); }
   p.ingest = (vals, bytes) => {
+    const midAt = vals.length ? Math.max(1, Math.ceil(vals.length / 2)) : 0;
     for (let i = 0; i < vals.length; i++) {
       const call = p.off + p.ingested + i;
       for (let x = 0; x < p.win.length; x++) {
@@ -487,6 +488,7 @@ function newPart(ctx, q) {
         buf.push(vals[i]);
         if (buf.length === c.w) { p.accs[x].add(buf); buf.length = 0; }
       }
+      if (i + 1 === midAt) ctx.hook('mid-consumer', { part: p.key, ingested: p.ingested + i + 1, batch: vals.length });
     }
     p.sha.update(bytes);
     if (p.payloadPath) { if (!p.payload) p.payload = ctx.io.openAppend(p.payloadPath); p.payload.append(bytes); }
@@ -518,8 +520,9 @@ function commitSegment(ctx, p, rec) {
   const bytes = encodeCkpt(ckptHeader(ctx, p, gen), ckptBlobs(p), ctx.keys);
   const tag = bytes.subarray(bytes.length - 32);
   const file = L.ckptFile(L.ckpt, p.s.id, p.j, gen);
-  io.writeAtomic(file, bytes); // step 2
+  io.writeAtomic(file, bytes, { mid: () => ctx.hook('mid-checkpoint-write', { part: p.key, seg: p.segsDone - 1, gen }) }); // step 2
   const ckpt_sha256 = createHash('sha256').update(bytes).digest('hex');
+  ctx.hook('between-ckpt-and-journal', { part: p.key, seg: p.segsDone - 1, gen });
   ctx.jr.append({ part_key: p.key, gen, k: p.k, ckpt_sha256, ckpt_tag: tag.toString('hex') }); // step 3
   emit({ kind: 'commit', stream: p.s.id, part: p.j, seg: p.segsDone - 1, gen, k: p.k, ckpt_sha256, ckpt_tag: tag.toString('hex'), seg_record: rec }); // step 4
   io.writeAtomic(L.ckptFile(L.mckpt, p.s.id, p.j, gen), bytes); // step 5: mirror
@@ -531,6 +534,7 @@ function commitSegment(ctx, p, rec) {
     const files = io.list(L.wal).filter((f) => f.startsWith(`${p.s.id}.p${p.j}.s${delSeg}.e`));
     if (files.length) {
       emit({ kind: 'wal-delete', stream: p.s.id, part: p.j, seg: delSeg, files });
+      ctx.hook('between-wal-delete-and-unlink', { part: p.key, seg: delSeg, files: files.length });
       for (const f of files) { io.unlink(join(L.wal, f)); if (io.exists(join(L.mwal, f))) io.unlink(join(L.mwal, f)); }
     }
   }

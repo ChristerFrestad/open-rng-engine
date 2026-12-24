@@ -7,6 +7,9 @@ const plan = cfg.plan ?? E.a8Plan({ ...(cfg.planShape ?? { M: 3000, N: 2, S: 3, 
 const inj = cfg.inject ? (await import('../hooks/a25-8-inject.mjs')).injectCase(cfg.inject) : null;
 let hits = 0;
 const kill = cfg.kill ?? null;
+if (Number.isInteger(cfg.killAfterMs) && cfg.killAfterMs >= 0) {
+  setTimeout(() => { process.kill(process.pid, 'SIGKILL'); }, cfg.killAfterMs);
+}
 const hook = (point, info) => {
   if (kill && point === kill.point && (kill.part == null || info.part === kill.part)) { hits += 1; if (hits === kill.n) process.kill(process.pid, kill.signal ?? 'SIGKILL'); }
   if (inj) inj.hook(point, info);

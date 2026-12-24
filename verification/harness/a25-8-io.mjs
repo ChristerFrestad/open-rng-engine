@@ -22,12 +22,14 @@ export function makeIo(fsync) {
       if (fresh) syncDir(dirname(path));
       return Object.freeze({ path, append: (buf) => writeAll(fd, buf, path), sync: () => wrap('fdatasync', path, () => fsync(fd)), size: () => wrap('fstat', path, () => fstatSync(fd).size), close: () => wrap('close', path, () => closeSync(fd)) });
     },
-    // tmp, fsync, rename, fsync dir (v2 §3 step 2).
-    writeAtomic(path, buf) {
+    // tmp, fsync, rename, fsync dir (v2 §3 step 2). Optional mid() runs after tmp fdatasync and before rename
+    // (the r8 §10 mid-checkpoint-write kill window: tmp is durable, the target name is not yet replaced).
+    writeAtomic(path, buf, opts = {}) {
       absOnly(path);
       const tmp = `${path}.tmp`;
       const fd = wrap('open', tmp, () => openSync(tmp, 'w', 0o600));
       try { writeAll(fd, buf, tmp); wrap('fdatasync', tmp, () => fsync(fd)); } finally { closeSync(fd); }
+      if (typeof opts.mid === 'function') opts.mid();
       wrap('rename', path, () => renameSync(tmp, path));
       syncDir(dirname(path));
     },
