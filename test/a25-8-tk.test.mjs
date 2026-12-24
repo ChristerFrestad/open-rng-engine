@@ -247,6 +247,70 @@ test('R17-C safety net: a pair whose kept fsync batches fell below NMIN.fsync.mi
   assert.equal(h.status, 'HOLD-FOR-REVIEW'); assert.match(h.why, /pause fsync shortfall again: pair .*#0 kept 0 < 299 fsync batches after 1 re-run \(R17-C\)/);
   assert.equal(h.count.filter((x) => x.kind === 'grid').length, 4, '1 pair + 1 re-run, then review');
 });
+// Grid-only n_min: extra fill never adds overhead pairs (pairs are collected only from kind==='grid').
+// fsync, wal_bytes and rss samples are taken from every COUNT execution, including fill, so extra fill CAN repair those rows.
+function fakeExecSlowOn(hPer) {
+  const inner = fakeExec(hPer);
+  return async (plan) => {
+    const r = await inner(plan);
+    if (plan.wal) r.events = r.events.map((o) => (o.kind === 'tk-sample' && o.sample === 'segment' ? { ...o, t1_mono_ns: String(Number(o.t1_mono_ns) + 20) } : o));
+    return r;
+  };
+}
+function fakeExecNoFsync(hPer) {
+  const inner = fakeExec(hPer);
+  return async (plan) => {
+    const r = await inner(plan);
+    r.events = r.events.map((o) => (o.kind === 'tk-sample' && o.sample === 'segment' ? { ...o, fsync_ns: [] } : o));
+    return r;
+  };
+}
+test('stop rule: H met and only grid-only overhead fails -> HOLD at once with extra_rounds 0; H below target still adds fill; H met and all rows pass stops', async () => {
+  const run = (o) => TK.runTk({ kTests: E.K, ...o, entries: NO_FILL2 });
+  const hold = await run({ runExecution: fakeExecSlowOn(3.2) });
+  assert.equal(hold.status, 'HOLD', hold.why);
+  assert.equal(hold.extra_rounds, 0);
+  assert.ok(hold.H >= TK.H_REF_TARGET);
+  assert.match(hold.why, /extra fill cannot repair/);
+  assert.match(hold.why, /overhead/);
+  assert.ok(Object.values(hold.report.entries).some((x) => x.overhead.status === 'HOLD'));
+  const short = await run({ runExecution: fakeExec(2) });
+  assert.equal(short.status, 'COUNT-DONE'); assert.ok(short.extra_rounds >= 1); assert.ok(short.H >= TK.H_REF_TARGET);
+  const ok = await run({ runExecution: fakeExec(3.2) });
+  assert.equal(ok.status, 'COUNT-DONE', ok.why); assert.equal(ok.extra_rounds, 0); assert.ok(ok.H >= TK.H_REF_TARGET);
+});
+test('stop rule: H met and a fill-repairable row (fsync) fails -> extra fill is still appended', async () => {
+  const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: fakeExecNoFsync(3.2), maxExtraRounds: 1 });
+  assert.equal(r.status, 'HOLD');
+  const planned = TK.buildTkPlan({ kTests: E.K, entries: NO_FILL2 }).executions.length;
+  assert.ok(r.count.length > planned, 'fsync is not grid-only: extra fill must still be appended');
+  assert.ok(Object.values(r.report.entries).every((x) => x.fsync.status === 'HOLD'));
+});
+test('kRefH identity is (ord, EVENTS sha): extra fill may reuse run_id, reference_list stays unique by ord+sha', () => {
+  const hb = (t) => ({ kind: 'hb', boot_id: 'b', t_mono_ns: String(t), parts: [{ part: 'S01/0', helper_live: true }] });
+  const count = [
+    { run_id: 'tkc-e0130', ord: 130, events_sha256: 'a'.repeat(64), events: [hb(0), hb(3.6e12)] },
+    { run_id: 'tkc-e0130', ord: 255, events_sha256: 'b'.repeat(64), events: [hb(0), hb(3.6e12)] },
+  ];
+  const r = TK.kRefH({ count });
+  assert.equal(r.reference_list.length, 2);
+  assert.equal(new Set(r.reference_list.map((x) => x.run_id)).size, 1, 'run_id reuse is allowed');
+  assert.equal(new Set(r.reference_list.map((x) => `${x.ord}:${x.events_sha256}`)).size, 2, 'identity is (ord, EVENTS sha)');
+  assert.deepEqual(r.reference_list.map((x) => x.ord), [130, 255]);
+});
+test('extra fill rounds keep the frozen plan digest and reuse fill run_ids (distinct run-dirs by ordinal)', async () => {
+  const frozen = TK.buildTkPlan({ kTests: E.K });
+  assert.ok(frozen.plan_digest.startsWith('62cac455'));
+  const tk = TK.buildTkPlan({ kTests: E.K, entries: NO_FILL2 });
+  const ids = [];
+  const inner = fakeExec(2);
+  const r = await TK.runTk({ kTests: E.K, entries: NO_FILL2, runExecution: async (plan) => { ids.push(plan.run_id); return inner(plan); } });
+  assert.ok(r.extra_rounds >= 1);
+  const fillIds = tk.executions.filter((x) => x.kind === 'fill').map((x) => x.plan.run_id);
+  assert.ok(ids.length > tk.executions.length);
+  assert.deepEqual(ids.slice(tk.executions.length, tk.executions.length + fillIds.length), fillIds, 'extra fill reuses the original fill run_ids');
+});
+
 test('R17 O-R17-3: pause and review intervals only meet hb deltas and samples of their own session', () => {
   const seg = (t0, t1) => ({ kind: 'tk-sample', sample: 'segment', part: 'S01/0', seg: 0, t0_mono_ns: String(t0), t1_mono_ns: String(t1), wal: true, wal_bytes: 1, mirror_wal_bytes: 1, vmhwm_kb: 1, ckpt_write: true, fsync_ns: [1] });
   const ev = [{ kind: 'session', session: 1, boot_id: 'b1' }, hbAt(0n), pauseLine(300n * SEC, 600n * SEC), hbAt(900n * SEC),

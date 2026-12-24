@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildTkPlan, runTk, preflight, injList, PREREG_SHA256, SIZING_SHA256, SEGS_SHA256, W_PARTS, H_REF_TARGET } from '../harness/a25-8-tk.mjs';
+import { buildTkPlan, runTk, preflight, injList, PREREG_SHA256, SIZING_SHA256, SEGS_SHA256, W_PARTS, H_REF_TARGET, partHours } from '../harness/a25-8-tk.mjs';
 import { acquireRunLock } from '../harness/a25-8-supervisor.mjs';
 import { decide, resumeCommand, pidAlive, eventsView, MARKER, AUTO_RESUME_CAP } from './a25-8-resume-watchdog.mjs';
 import { checkBudget, retireWal, monitorTick, dirBytes, freeBytes, walBytesForPlan, DiskGuardStop, GB, DEFAULT_BUDGET_BYTES, DEFAULT_RESERVE_BYTES, RETIRED_FILE } from './a25-8-disk.mjs';
@@ -312,6 +312,7 @@ export function makeRunExecution({ runDir, mirrorDir, startOrResume, onState, lo
     const cmd = st.cfg ? 'resume' : 'start';
     log(`exec ${my} ${plan.run_id} ${cmd}`);
     const r = await startOrResume(cmd === 'start' ? { cmd, runDir: dir, mirrorDir: mir, plan: planFile } : { cmd, runDir: dir });
+    if (r && r.status === 'stopped') throw new OperatorStop(`execution ${my} (${plan.run_id}) stopped in flight`, { ord: my, result: r });
     if (!(r && r.status === 'complete' && r.finalized === true)) fail(`HOLD: execution ${my} (${plan.run_id}) ended ${JSON.stringify(r)}`);
     if (disk && r.key_destroyed === true) {
       const w = (disk.retire ?? retireWal)({ root: runDir, ord: my, run_id: plan.run_id, exDir: dir, mirExDir: mir, result: r });
@@ -356,7 +357,13 @@ export async function work({ runDir, root = ROOT, env = process.env, deps = {}, 
   const hb = (deps.startHeartbeat ?? startHeartbeat)(p.heartbeat); // R18 F3: worker-owned, in the run-dir
   { let prev = null; try { prev = readJson(p.state); } catch { prev = null; } // TK-STOP: a resume after a stop consumes the request
     if (prev && prev.status === 'stopped-operator' && existsSync(join(runDir, STOP_REQUEST))) renameSync(join(runDir, STOP_REQUEST), join(runDir, `stop-request.consumed-${nowMs()}.json`)); }
-  const setState = (o) => writeAtomic(p.state, JSON.stringify({ ...o, boot_id: boot, pid: process.pid, updated_ms: Date.now() }));
+  let keptProgress = null; try { keptProgress = readJson(p.state)?.progress ?? null; } catch { keptProgress = null; }
+  const setState = (o) => {
+    if (o && o.progress) keptProgress = o.progress;
+    const body = { ...o, boot_id: boot, pid: process.pid, updated_ms: Date.now() };
+    if (body.progress == null && keptProgress) body.progress = keptProgress;
+    writeAtomic(p.state, JSON.stringify(body));
+  };
   const disk = deps.disk === false ? null : { ...diskConfig(rec, diskBudgetGb), ...(deps.disk ?? {}) };
   let active = null; let diskStop = null; let opStop = null;
   const stopCheck = deps.stopCheck ?? (() => stopDue(runDir, nowMs()));
@@ -510,6 +517,17 @@ export function tkWake({ runDir, cpus, node = process.execPath, seams, dryRun = 
 
 // ---- status (TK-DISK): keyless and read-only; prints progress, an ETA estimate, disk use and the last checkpoint ----
 const execWork = (x) => { let w = 0; for (const s of x?.plan?.streams ?? []) for (const part of s.segs ?? []) for (const n of part) w += n * (s.outcome_bytes ?? 0); return w; };
+// Fallback when tk-state lost progress (an execution-start write used to replace the whole state). EVENTS stay after WAL retirement.
+export function exposureFromFinalized(runDir) {
+  const exRoot = join(runDir, 'ex');
+  if (!existsSync(exRoot)) return null;
+  let H = 0, n = 0;
+  for (const o of readdirSync(exRoot).filter((n) => /^[0-9]{4}$/.test(n)).sort()) {
+    if (!existsSync(join(exRoot, o, 'run', 'composition.json'))) continue;
+    try { H += partHours(readEvents(join(exRoot, o)).events); n += 1; } catch { /* advisory */ }
+  }
+  return n ? H : null;
+}
 export function tkStatus({ runDir, now = Date.now(), du = dirBytes, free = (d) => freeBytes(d) }) {
   const p = P(runDir);
   if (!existsSync(p.record)) return { run_dir: runDir, state: 'no-run' };
@@ -537,7 +555,7 @@ export function tkStatus({ runDir, now = Date.now(), du = dirBytes, free = (d) =
   let retired = 0; try { for (const l of readFileSync(join(runDir, RETIRED_FILE), 'utf8').split('\n').filter(Boolean)) retired += JSON.parse(l).bytes; } catch { retired = 0; }
   return {
     run_dir: runDir, state: state?.status ?? 'not-started', why: state?.why ?? null, active_ord: state?.ord ?? null, updated_ms: state?.updated_ms ?? null,
-    planned_executions: execs.length, finalized_executions: finalized, H_part_hours: state?.progress?.H ?? null, H_target: H_REF_TARGET,
+    planned_executions: execs.length, finalized_executions: finalized, H_part_hours: typeof state?.progress?.H === 'number' ? state.progress.H : exposureFromFinalized(runDir), H_target: H_REF_TARGET,
     elapsed_ms: elapsed, eta_ms: eta, disk_used_bytes: used, disk_budget_bytes: rec.disk_budget_bytes ?? DEFAULT_BUDGET_BYTES, free_bytes: free(runDir),
     wal_retired_bytes: retired, last_checkpoint: lastCkpt, last_heartbeat: hbLast, cpus: rec.cpus ?? null,
     ...extraStatus(runDir, p, state, elapsed, finalized, now),
@@ -548,7 +566,7 @@ function extraStatus(runDir, p, state, elapsed, finalized, now) {
   let sessions = 0; try { sessions = readFileSync(p.sessions, 'utf8').split('\n').filter(Boolean).length; } catch { sessions = 0; }
   let errors = 0, lastError = null;
   try { for (const l of readFileSync(p.log, 'utf8').split('\n')) if (/HOLD|refused|error|ALERT/i.test(l)) { errors += 1; lastError = l.slice(0, 300); } } catch { errors = 0; }
-  const H = state?.progress?.H ?? null; const hrs = elapsed ? elapsed / 3600000 : null;
+  const H = typeof state?.progress?.H === 'number' ? state.progress.H : exposureFromFinalized(runDir); const hrs = elapsed ? elapsed / 3600000 : null;
   return {
     status_written_iso: new Date(now).toISOString(), sessions, restarts: Math.max(0, sessions - 1), error_lines: errors, last_error_line: lastError,
     throughput_part_hours_per_hour: H !== null && hrs ? H / hrs : null, executions_per_hour: hrs ? finalized / hrs : null,

@@ -2,6 +2,7 @@
 // emergency stop, the status command and the smoke tool's scaling. Fakes only: no key is drawn, no helper is spawned.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -322,4 +323,92 @@ test('status: the status file carries progress, throughput, disk, restarts, erro
   for (const k of ['state', 'H_part_hours', 'throughput_part_hours_per_hour', 'executions_per_hour', 'disk_used_bytes', 'free_bytes', 'restarts', 'error_lines', 'last_checkpoint', 'stop_request', 'status_written_iso']) assert.ok(k in s, k);
   assert.equal(s.state, 'done'); assert.equal(s.restarts, 0); assert.ok(s.last_checkpoint);
   assert.match(L.statusText(L.tkStatus({ runDir: x.runDir })), /restarts 0/);
+});
+
+test('status: H_part_hours stays numeric while running after an execution start write, and is recovered from finalized EVENTS if progress was dropped', async () => {
+  const x = await launched('h-progress');
+  const hb = (t) => ({ kind: 'hb', boot_id: 'b1', t_mono_ns: String(t), parts: [{ part: 'S01/0', helper_live: true }] });
+  const cli = fakeCli({ walBytes: 100 });
+  const orig = cli.fn;
+  cli.fn = async (o) => {
+    const r = await orig(o);
+    writeFileSync(join(o.runDir, 'run', 'EVENTS.s1'), `${JSON.stringify({ kind: 'session', boot_id: 'b1' })}\tmac\n${JSON.stringify(hb(0))}\tmac\n${JSON.stringify(hb(3.6e12))}\tmac\n`);
+    return r;
+  };
+  let sawStart = false;
+  const sor = async (o) => {
+    if (sawStart) {
+      const mid = L.tkStatus({ runDir: x.runDir });
+      assert.equal(typeof mid.H_part_hours, 'number', `execution-start state write dropped progress: ${JSON.stringify(mid)}`);
+    }
+    return cli.fn(o);
+  };
+  const tk = async ({ runExecution, onProgress }) => {
+    const r0 = await runExecution(walPlan('h0', [[10]], 1, 10));
+    onProgress({ idx: 0, kind: 'fill', entry: 'e', H: 1, excluded: { segments: 0, fsync: 0, replay: 0, pauses: 0, pair_rerun: false } });
+    sawStart = true;
+    const r1 = await runExecution(walPlan('h1', [[10]], 1, 10));
+    return { status: 'COUNT-DONE', H: 2, report: { pass: true }, count: [{ ...r0, kind: 'fill', entry: 'e' }, { ...r1, kind: 'fill', entry: 'e' }], extra_rounds: 0 };
+  };
+  await W(x, { startOrResume: sor, runTk: tk });
+  const st = JSON.parse(readFileSync(join(x.runDir, 'tk-state.json'), 'utf8'));
+  writeFileSync(join(x.runDir, 'tk-state.json'), JSON.stringify({ status: 'running', boot_id: st.boot_id, pid: st.pid, updated_ms: st.updated_ms }));
+  const recovered = L.tkStatus({ runDir: x.runDir });
+  assert.equal(typeof recovered.H_part_hours, 'number');
+  assert.ok(recovered.H_part_hours > 0, `expected exposure from finalized EVENTS, got ${recovered.H_part_hours}`);
+});
+
+test('in-flight operator stop: SIGTERM does not skip grant cleanup; tk-state and status.json are stopped-operator; defined exit; no G-60', async () => {
+  const x = await launched('opstop-sigterm');
+  const driver = join(SCR, 'opstop-sigterm-driver.mjs');
+  writeFileSync(driver, `
+    import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
+    import { join } from 'node:path';
+    import * as E from ${JSON.stringify(join(process.cwd(), 'test/fixtures/a25-8-sup-env.mjs'))};
+    import * as SUP from ${JSON.stringify(join(process.cwd(), 'verification/harness/a25-8-supervisor.mjs'))};
+    import { startOrResume } from ${JSON.stringify(join(process.cwd(), 'verification/ops/a25-8-run.mjs'))};
+    import { evidenceRunKey, writeKeyFile, readKeyFile, destroyKeyFile } from ${JSON.stringify(join(process.cwd(), 'verification/harness/a25-8-key.mjs'))};
+    import * as L from ${JSON.stringify(join(process.cwd(), 'verification/ops/a25-8-tk-launch.mjs'))};
+    const runDir = ${JSON.stringify(x.runDir)};
+    let grantOpen = false, grantClosed = false;
+    const deps = {
+      withGrant: async (fn) => { grantOpen = true; try { return await fn({ open: true, n: 1 }); } finally { grantOpen = false; grantClosed = true; } },
+      drawKey: (g) => Buffer.from(evidenceRunKey(g, { env: {}, ev: { token: () => 'tok-opstop' } })),
+      writeKey: writeKeyFile, readKey: readKeyFile, destroyKey: destroyKeyFile,
+      grantView: () => E.grantView(),
+      runSession: async (o) => SUP.runSession({ ...o, tickMs: 20 }),
+      readFinalState: SUP.readFinalState, supervisorSigterm: SUP.supervisorSigterm, bootId: () => 'boot-1',
+      bind: (plan, dir) => ({ binding: E.binding, expect: E.expect(), helperExpect: E.helperExpect(), kTests: E.K, consumersFor: E.consumersFor,
+        seams: E.seams({ spawnPart: E.fakeSpawnPart(plan.run_id, { faults: { 1: 'slow' } }) }) }),
+    };
+    const stopWhenLive = setInterval(() => {
+      const ctl = join(runDir, 'ex', '0000', 'run', 'ctl');
+      if (!existsSync(ctl)) return;
+      const f = join(ctl, 'stop-1.json');
+      if (!existsSync(f)) writeFileSync(f, JSON.stringify({ target_role: 'supervisor', reason: 'host-maintenance', part: null }));
+    }, 20);
+    const r = await L.work({ runDir, env: {}, deps: {
+      cloneState: () => ({ ok: true, why: [] }),
+      spawnSync: (cmd, args) => ({ status: 0, stdout: args[0] === 'rev-parse' ? ${JSON.stringify(HEAD + '\n')} : '', stderr: '' }),
+      readiness: () => ({ ready: true }), bootId: () => 'b1', startHeartbeat: () => ({ stop() {} }),
+      startOrResume: (o) => startOrResume(o, deps),
+      runTk: async ({ runExecution }) => {
+        const plan = E.a8Plan({ run_id: 'op0', M: 3000, N: 2, S: 2, B: 32 });
+        await runExecution(plan);
+        return { status: 'COUNT-DONE', H: 1, report: { pass: true }, count: [], extra_rounds: 0 };
+      },
+    }});
+    clearInterval(stopWhenLive);
+    writeFileSync(join(runDir, 'driver-out.json'), JSON.stringify({ r, grantOpen, grantClosed, exitCode: process.exitCode ?? 0 }));
+    if (r && r.status === 'STOPPED-OPERATOR') process.exitCode = 5;
+  `);
+  const p = spawnSync(process.execPath, [driver], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' }, timeout: 60000 });
+  assert.doesNotMatch(`${p.stdout}${p.stderr}`, /G-60/);
+  assert.equal(p.status, 5, `exit ${p.status} signal ${p.signal}\n${p.stdout}\n${p.stderr}`);
+  const out = JSON.parse(readFileSync(join(x.runDir, 'driver-out.json'), 'utf8'));
+  assert.equal(out.grantClosed, true, 'evidence grant finally must run');
+  assert.equal(out.grantOpen, false);
+  assert.equal(out.r.status, 'STOPPED-OPERATOR');
+  assert.equal(JSON.parse(readFileSync(join(x.runDir, 'tk-state.json'), 'utf8')).status, 'stopped-operator');
+  assert.equal(JSON.parse(readFileSync(join(x.runDir, L.STATUS_FILE), 'utf8')).state, 'stopped-operator');
 });

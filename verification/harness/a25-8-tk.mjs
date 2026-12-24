@@ -246,13 +246,28 @@ export function stopRule({ H_measured, report }) {
   if (report.unreachable?.length && Object.entries(report.entries ?? {}).every(([k, rows]) => Object.entries(rows).every(([m, x]) => x.status === 'PASS' || x.status === 'N/A' || report.unreachable.includes(`${k}:${m}`)))) return H_measured >= H_REF_TARGET ? 'hold-unreachable' : 'continue';
   return 'continue';
 }
+// Extra fill rounds append WAL-on fill executions only. They add fsync batches, WAL-on consecutive segments, RSS
+// segments and exposure H. They never add grid WAL-on/off pairs, so the overhead row is grid-only: extra fill cannot
+// repair it. fsync is NOT grid-only (fill executions contribute fsync samples too). wal_bytes and rss are likewise
+// fill-repairable. replay is an INJ row, checked after COUNT, not in this stop rule.
+export const GRID_ONLY_NMIN = Object.freeze(['overhead']);
+export function nminFailingRows(report) {
+  const out = [];
+  for (const [k, rows] of Object.entries(report?.entries ?? {})) {
+    for (const [m, x] of Object.entries(rows ?? {})) if (x && x.status !== 'PASS' && x.status !== 'N/A') out.push(`${k}:${m}`);
+  }
+  return out;
+}
+export function extraFillCanRepair(report) {
+  return nminFailingRows(report).some((row) => !GRID_ONLY_NMIN.some((g) => row.endsWith(`:${g}`)));
+}
 
 // k_ref over the COUNT executions (J4 l.101): every not-counted event, i.e. every FINDING line. INJ executions are
 // excluded except a FINDING whose cause is not the injected fault (R-FI 3): it counts with H 0 and is listed.
 export function kRefH({ count, inj = [] }) {
   let k = 0, H = 0; const listed = [];
-  for (const x of count) { k += x.events.filter((o) => o.kind === 'finding').length; H += partHours(x.events); listed.push({ run_id: x.run_id, events_sha256: x.events_sha256, inj: false }); }
-  for (const x of inj) { const foreign = x.events.filter((o) => o.kind === 'finding' && !x.injectedCause(o)); k += foreign.length; listed.push({ run_id: x.run_id, events_sha256: x.events_sha256, inj: true, foreign_findings: foreign.length }); }
+  for (const x of count) { k += x.events.filter((o) => o.kind === 'finding').length; H += partHours(x.events); listed.push({ run_id: x.run_id, ord: x.ord ?? null, events_sha256: x.events_sha256, inj: false }); }
+  for (const x of inj) { const foreign = x.events.filter((o) => o.kind === 'finding' && !x.injectedCause(o)); k += foreign.length; listed.push({ run_id: x.run_id, ord: x.ord ?? null, events_sha256: x.events_sha256, inj: true, foreign_findings: foreign.length }); }
   return { k_ref: k, H_ref: H, reference_list: listed };
 }
 // Start gate (5e38732f): no counted start iff P(Poisson(lambda_max * H_ref) >= k_ref) < 0.05. Disclosure if
@@ -337,8 +352,14 @@ export async function runTk({ kTests, runExecution, entries = TK_ENTRIES, maxExt
     report = tkReport(samples, entries);
     const sr = stopRule({ H_measured: H, report });
     if (sr === 'stop') break;
-    if (sr === 'hold-unreachable') return { status: 'HOLD', why: `n_min rows unreachable at the frozen sizing: ${report.unreachable.join(', ')} (open for HoQ)`, H, report, count };
-    if (extra >= maxExtraRounds) return { status: 'HOLD', why: 'stop rule not met after the extra fill rounds', H, report, count };
+    if (sr === 'hold-unreachable') return { status: 'HOLD', why: `n_min rows unreachable at the frozen sizing: ${report.unreachable.join(', ')} (open for HoQ)`, H, report, count, extra_rounds: extra };
+    // Extra fill can raise H and repair fill-sampled rows (fsync, wal_bytes, rss). Once H is already at the target,
+    // a remaining failure that extra fill cannot repair (grid-only overhead) is HOLD at once: more fill cannot help.
+    if (H >= H_REF_TARGET && nminFailingRows(report).length && !extraFillCanRepair(report)) {
+      const failing = nminFailingRows(report);
+      return { status: 'HOLD', why: `n_min grid rows failed; extra fill cannot repair them: ${failing.join(', ')}`, H, report, count, extra_rounds: extra };
+    }
+    if (extra >= maxExtraRounds) return { status: 'HOLD', why: 'stop rule not met after the extra fill rounds', H, report, count, extra_rounds: extra };
     extra += 1; queue = fillMix.map((x) => ({ ...x, idx: idx++ }));
   }
   return { status: 'COUNT-DONE', H, report, count, extra_rounds: extra, pause_reruns: Object.fromEntries(pauseReruns) };

@@ -782,12 +782,12 @@ export function classifyTick(ctx, dm, dw, m, w = ctx.seams.wallMs()) {
     const g = gapLine('review');
     for (const l of ctx.live.values()) l.lastMono = m; // re-arm (M-A8-166)
     ctx.reviewTicks += 1;
-    setHfr(ctx, [g.seq]);
+    setHfr(ctx, [g.seq], `review clock-gap seq ${g.seq}`);
     return 'review';
   }
   if (dm <= SLACK && (dw > plan.gap_g_s * 1000 || dw < -plan.back_s * 1000)) { // case 3: pure pause, log-only (SEC-PAUSE-1)
     const g = gapLine('pure');
-    if (g.capped.length) setHfr(ctx, [g.seq]);
+    if (g.capped.length) setHfr(ctx, [g.seq], `C3 cap: ${g.capped.join(',')} reached ${C3_CAP} clock-gap lines`);
     evaluateTimeouts(ctx, m, W);
     return 'pure';
   }
@@ -820,12 +820,12 @@ export function pauseTick(ctx, dm, dw, m, w, extend) {
     review_band: dm >= BigInt(TIMING.gap_g_s) * NS && extend, witness_gap_ms: wit, witness_intervals: wiv, wall_agrees: Math.abs(Number(dw) - gapMs) <= PAUSE_RULE.band_wall_tol_ms, ...(ctx.forkTolerated ? { fork_tolerated: ctx.forkTolerated } : {}) });
   ps.cum_ms = cum;
   if (extend) for (const l of ctx.live.values()) { const t = l.lastMono + dm; l.lastMono = t < m ? t : m; }
-  if (cap && extend) setHfr(ctx, [o.seq]);
+  if (cap && extend) setHfr(ctx, [o.seq], `pause cap ${cap}`);
   return { ...o, kind: 'pause' };
 }
-function setHfr(ctx, seqs) {
+function setHfr(ctx, seqs, why) {
   const all = [...(ctx.hfr?.seqs ?? []), ...seqs];
-  ctx.emit({ kind: 'hold-for-review', clock_gap_seqs: seqs });
+  ctx.emit({ kind: 'hold-for-review', clock_gap_seqs: seqs, why: why ?? 'hold-for-review' });
   ctx.hfr = { seqs: all };
 }
 function evaluateTimeouts(ctx, m, W) {
