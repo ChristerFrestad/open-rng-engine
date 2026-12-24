@@ -30,6 +30,23 @@ test('INJ_KILL_OFFSETS: 8 offsets, every point is in the closed I4 HOOK_POINTS s
   assert.deepEqual([...new Set(TK.INJ_KILL_OFFSETS.map(([p]) => p))].sort(), ['after-fsync', 'batch-start', 'before-fill', 'before-fsync', 'hb', 'seg-final']);
 });
 
+test('INJ_REV2_KILL_OFFSETS keeps the frozen 8 and adds the four r8 §10 boundaries; stop stays excluded', async () => {
+  const INJ = await import('../verification/harness/a25-8-inj.mjs');
+  assert.equal(INJ.INJ_REV2_KILL_OFFSETS.length, 12);
+  assert.deepEqual(INJ.INJ_REV2_KILL_OFFSETS.slice(0, 8), [...TK.INJ_KILL_OFFSETS]);
+  for (const [point, n] of INJ.INJ_REV2_KILL_OFFSETS) {
+    assert.ok(HOOK_POINTS.includes(point), point);
+    assert.equal(n, point === 'before-fsync' || point === 'after-fsync' ? n : 1);
+    assert.ok(Number.isInteger(n) && n >= 1, `${point}#${n}`);
+  }
+  assert.ok(!INJ.INJ_REV2_KILL_OFFSETS.some(([p]) => p === 'stop'));
+  for (const p of ['mid-consumer', 'mid-checkpoint-write', 'between-ckpt-and-journal', 'between-wal-delete-and-unlink']) {
+    assert.ok(HOOK_POINTS.includes(p), p);
+    assert.ok(INJ.INJ_REV2_KILL_OFFSETS.some(([q, n]) => q === p && n === 1), p);
+  }
+  assert.deepEqual(HOOK_POINTS, ['batch-start', 'before-fill', 'before-fsync', 'after-fsync', 'hb', 'seg-final', 'stop', 'mid-consumer', 'mid-checkpoint-write', 'between-ckpt-and-journal', 'between-wal-delete-and-unlink']);
+});
+
 test('INJ list: 24 replay + 20 fixtures, every execution has fault_injection true and a non-null non-negative integer ord', async () => {
   const INJ = await import('../verification/harness/a25-8-inj.mjs');
   const list = INJ.injCampaign({ kTests: E.K });
@@ -68,15 +85,30 @@ test('frozen oracle table maps all 20 fixture cases to terminal state, events an
 test('injectedCause (R-FI 3): injected fixture findings are injected; a foreign cause is not; replay findings are never injected', async () => {
   const INJ = await import('../verification/harness/a25-8-inj.mjs');
   const fixture = { kind: 'fixture', case: 'T-CAUSE-SIGABRT' };
-  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'helper-death SIGABRT' }, fixture), true);
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'same-boot-death-without-operator-stop', helper_signal: 'SIGABRT' }, fixture), true);
   assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'oom-kill-increase' }, fixture), false);
   assert.equal(INJ.injectedCause({ kind: 'hb' }, fixture), false);
   const replay = { kind: 'replay', kill: { point: 'after-fsync', n: 1 } };
   assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'bare-SIGKILL' }, replay), false);
   assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'injected' }, replay), false);
   const j2 = { kind: 'fixture', case: 'J2-b-parent' };
-  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'heap-gate' }, j2), true);
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'integrity: memory gate: heap-gate-tripped' }, j2), true);
   assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'rss-gate' }, j2), false);
+});
+
+test('injectedCause: an unrelated foreign same-boot failure is not classified as injected', async () => {
+  const INJ = await import('../verification/harness/a25-8-inj.mjs');
+  const sigabrt = { kind: 'fixture', case: 'T-CAUSE-SIGABRT' };
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'same-boot-unrelated-foreign-crash' }, sigabrt), false);
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'same-boot-death-without-operator-stop', helper_signal: 'SIGSEGV' }, sigabrt), false);
+  const enospc = { kind: 'fixture', case: 'T-CAUSE-ENOSPC' };
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'same-boot-death-without-operator-stop', helper_signal: 'SIGABRT' }, enospc), false);
+  const j2d = { kind: 'fixture', case: 'J2-d' };
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'same-boot-death-without-operator-stop', helper_signal: null, helper_exit_code: null }, j2d), true);
+  assert.equal(INJ.injectedCause({ kind: 'finding', cause: 'same-boot-death-without-operator-stop', helper_signal: 'SIGSEGV' }, j2d), false);
+  for (const row of Object.values(INJ.INJ_ORACLE)) {
+    assert.equal(String(row.injected_cause).includes('same-boot|') || /\|same-boot/.test(String(row.injected_cause)), false);
+  }
 });
 
 test('fail-closed event reader: MAC-verifies when the key is present; never silently drops a torn or malformed line', async () => {
@@ -283,4 +315,48 @@ test('INJ smoke: isolated replay kill+resume is byte-identical to the uninterrup
   assert.match(rec.head_sha, /^[0-9a-f]{40}$/);
   assert.ok(!runDir.startsWith(countRunDir));
   assert.equal(readdirSync(countRunDir).length, 0, 'COUNT dir untouched');
+});
+
+test('frozen T-K plan_digest 62cac455 is unchanged; INJ_KILL_OFFSETS is not hashed into it', async () => {
+  const L = await import('../verification/ops/a25-8-tk-launch.mjs');
+  const m = L.materialize(E.K);
+  assert.ok(m.plan_digest.startsWith('62cac455'));
+  assert.equal(m.plan_digest, '62cac45577835a06f27cb1bc72344f61557cc4ae9ffa5022efa7b534367b5758');
+  const tk = TK.buildTkPlan({ kTests: E.K });
+  assert.equal(tk.plan_digest, m.plan_digest);
+});
+
+test('Rev 2 hook points fire at their supervisor boundaries and kill+resume is byte-identical', async () => {
+  const D = await import('../verification/ops/a25-8-inj-run.mjs');
+  const d = mkdtempSync(join(SCR, 'hk-'));
+  const runDir = join(d, 'inj'); const mirrorDir = join(d, 'inj-mirror');
+  mkdirSync(runDir); mkdirSync(mirrorDir);
+  const r = await D.runCampaign({ runDir, mirrorDir, kTests: E.K, subset: 'tiny', randomKills: 1, fresh: true });
+  assert.equal(r.pass, true, JSON.stringify(r));
+  assert.equal(r.replays.length, 4);
+  assert.ok(r.replays.filter((x) => !x.hold).every((x) => x.byte_identical && x.consumed_discards === 0));
+  assert.ok(r.replays.filter((x) => x.kill.point === 'mid-checkpoint-write' || x.kill.point === 'between-ckpt-and-journal').every((x) => x.hold === true));
+  assert.equal(r.random.length, 1);
+  assert.equal(r.random[0].consumed_discards, 0);
+  assert.equal(r.fixtures[0].case, 'J2-a-helper');
+  assert.equal(r.fixtures[0].oracle_match, true);
+  assert.ok(existsSync(join(runDir, 'inj-run-report.json')));
+});
+
+test('INJ --mode run refuses a non-empty run root without --resume or --fresh; random schedule is seeded', async () => {
+  const D = await import('../verification/ops/a25-8-inj-run.mjs');
+  const d = mkdtempSync(join(SCR, 'cl-'));
+  const runDir = join(d, 'inj'); mkdirSync(runDir); writeFileSync(join(runDir, 'keep.txt'), 'evidence');
+  assert.throws(() => D.assertRunRootWritable(runDir, {}), /non-empty|--resume|--fresh/);
+  assert.equal(D.assertRunRootWritable(runDir, { resume: true }), 'resume');
+  assert.equal(D.assertRunRootWritable(join(d, 'empty'), { fresh: true }), 'fresh');
+  const a = D.randomKillSchedule({ count: 3, seedHex: 'seed-a' });
+  const b = D.randomKillSchedule({ count: 3, seedHex: 'seed-a' });
+  const c = D.randomKillSchedule({ count: 3, seedHex: 'seed-b' });
+  assert.deepEqual(a, b);
+  assert.notDeepEqual(a, c);
+  const cli = spawnSync(process.execPath, ['verification/ops/a25-8-inj-run.mjs', '--mode', 'run', '--run-root', runDir, '--mirror-root', join(d, 'm'), '--subset', 'tiny'], { encoding: 'utf8', cwd: E.ROOT });
+  assert.notEqual(cli.status, 0);
+  assert.match(cli.stderr, /non-empty|--resume|--fresh/);
+  assert.equal(readFileSync(join(runDir, 'keep.txt'), 'utf8'), 'evidence');
 });
